@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
 
@@ -73,14 +74,23 @@ const envSchema = z.object({
   MAX_TOTAL_BYTES: intFromEnv(1_024, 5_000_000_000).default(200_000_000),
   MAX_ASSETS: intFromEnv(1, 100_000).default(500),
   ALLOW_PRIVATE_TARGETS: allowPrivateTargetsSchema,
-  PUBLIC_BASE_URL: z.string().url().optional(),
+  // Empty string (compose passthrough of an unset var) = unset.
+  PUBLIC_BASE_URL: z
+    .string()
+    .optional()
+    .transform((v) => (v?.trim() ? v.trim() : undefined))
+    .pipe(z.string().url().optional()),
   /**
    * Public base URL of this deployment (OAuth issuer/audience and
    * verification links). Takes precedence over PUBLIC_BASE_URL.
    * Set this when behind a TLS reverse proxy; tokens are
    * audience-bound to it, so changing it invalidates issued tokens.
    */
-  WDE_PUBLIC_URL: z.string().url().optional(),
+  WDE_PUBLIC_URL: z
+    .string()
+    .optional()
+    .transform((v) => (v?.trim() ? v.trim() : undefined))
+    .pipe(z.string().url().optional()),
   /**
    * OAuth device-grant client registry: comma-separated known
    * client_ids. Unknown client_ids are rejected (invalid_client);
@@ -166,6 +176,40 @@ const envSchema = z.object({
     }),
   /** Export download lifetime recorded on the export row (Tahap B). */
   EXPORT_TTL_HOURS: intFromEnv(1, 8_760).default(24),
+  /**
+   * HMAC secret for signed download URLs (v1.1.0). Required (>= 32
+   * chars) when NODE_ENV=production — startup fails without it.
+   * In development/test an ephemeral secret is generated with a loud
+   * warning; signed URLs then die on restart, which is fine locally.
+   * Generate one with: openssl rand -hex 32
+   */
+  WDE_SIGNING_SECRET: z.string().optional(),
+  /** Signed download URL lifetime (v1.1.0). Short by design. */
+  SIGNED_URL_TTL_SECONDS: intFromEnv(60, 3_600).default(300),
+  /**
+   * Retention sweeper (v1.1.0): interval in the worker process.
+   * 0 disables the periodic sweep (one-shot `wde sweep` still works).
+   */
+  SWEEP_INTERVAL_SECONDS: intFromEnv(0, 604_800).default(3_600),
+  /** Max rows per category deleted per sweep run. */
+  SWEEP_BATCH_SIZE: intFromEnv(1, 1_000).default(100),
+  /** Sweep dry-run: count and log only, delete nothing. */
+  SWEEP_DRY_RUN: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
+  /**
+   * Terminal extractions (completed/failed/cancelled) older than
+   * this many days are deleted with their files. 0 = keep forever.
+   * Queued/running jobs are never swept.
+   */
+  RETENTION_EXTRACTION_DAYS: intFromEnv(0, 3_650).default(30),
+  /**
+   * Grace period after expiry before OAuth device codes / tokens
+   * are deleted. Tokens are only deleted once expired + grace, so
+   * refresh-token reuse detection keeps working until then.
+   */
+  RETENTION_OAUTH_GRACE_DAYS: intFromEnv(0, 365).default(7),
 });
 
 export interface AppConfig {
@@ -199,6 +243,18 @@ export interface AppConfig {
   /** Exact CORS origins; empty = deny-by-default. */
   corsAllowedOrigins: string[];
   exportTtlMs: number;
+  /** HMAC secret for signed download URLs. Never log this value. */
+  signingSecret: string;
+  /** True when signingSecret was auto-generated (dev/test only). */
+  signingSecretEphemeral: boolean;
+  signedUrlTtlMs: number;
+  /** 0 = periodic sweeper disabled. */
+  sweepIntervalMs: number;
+  sweepBatchSize: number;
+  sweepDryRun: boolean;
+  /** 0 = terminal extractions kept forever. */
+  retentionExtractionMs: number;
+  retentionOauthGraceMs: number;
   /**
    * Explicit private-target allowlist (`host` / `host:port`), or
    * undefined for the default-deny SSRF policy. Tests only.
@@ -213,6 +269,8 @@ export class ConfigError extends Error {
     this.name = "ConfigError";
   }
 }
+
+let ephemeralSecretWarned = false;
 
 export interface LoadConfigOptions {
   requireDatabase?: boolean;
@@ -248,6 +306,39 @@ export function loadConfig(
       "Invalid configuration — REDIS_URL: must be a redis:// URL",
     );
   }
+  if (e.SWEEP_INTERVAL_SECONDS > 0 && e.SWEEP_INTERVAL_SECONDS < 60) {
+    throw new ConfigError(
+      "Invalid configuration — SWEEP_INTERVAL_SECONDS: must be 0 (disabled) or >= 60",
+    );
+  }
+  // Signed-URL secret: an explicitly provided weak secret is always
+  // an error; a missing one is fatal in production and ephemeral
+  // (with a loud warning) elsewhere. The value is never echoed.
+  let signingSecret = e.WDE_SIGNING_SECRET?.trim() || undefined;
+  let signingSecretEphemeral = false;
+  if (signingSecret !== undefined && signingSecret.length < 32) {
+    throw new ConfigError(
+      "Invalid configuration — WDE_SIGNING_SECRET: must be at least 32 characters (generate: openssl rand -hex 32)",
+    );
+  }
+  if (signingSecret === undefined) {
+    if (e.NODE_ENV === "production") {
+      throw new ConfigError(
+        "Invalid configuration — WDE_SIGNING_SECRET: required in production (generate: openssl rand -hex 32)",
+      );
+    }
+    signingSecret = randomBytes(32).toString("hex");
+    signingSecretEphemeral = true;
+    if (!ephemeralSecretWarned) {
+      ephemeralSecretWarned = true;
+      console.warn(
+        "[config] WARNING: WDE_SIGNING_SECRET is not set; using an ephemeral " +
+          "signing secret for signed download URLs. URLs will stop working " +
+          "on restart and differ between processes. Set WDE_SIGNING_SECRET " +
+          "(openssl rand -hex 32) for anything beyond local development.",
+      );
+    }
+  }
   return {
     nodeEnv: e.NODE_ENV,
     host: e.HOST,
@@ -276,6 +367,14 @@ export function loadConfig(
     rateLimitWindowMs: e.RATE_LIMIT_WINDOW_SECONDS * 1_000,
     corsAllowedOrigins: e.CORS_ALLOWED_ORIGINS,
     exportTtlMs: e.EXPORT_TTL_HOURS * 3_600_000,
+    signingSecret,
+    signingSecretEphemeral,
+    signedUrlTtlMs: e.SIGNED_URL_TTL_SECONDS * 1_000,
+    sweepIntervalMs: e.SWEEP_INTERVAL_SECONDS * 1_000,
+    sweepBatchSize: e.SWEEP_BATCH_SIZE,
+    sweepDryRun: e.SWEEP_DRY_RUN,
+    retentionExtractionMs: e.RETENTION_EXTRACTION_DAYS * 86_400_000,
+    retentionOauthGraceMs: e.RETENTION_OAUTH_GRACE_DAYS * 86_400_000,
     allowPrivateTargets: e.ALLOW_PRIVATE_TARGETS,
   };
 }

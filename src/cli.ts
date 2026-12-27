@@ -2,6 +2,9 @@
 import { writeFile } from "node:fs/promises";
 import { deviceLogin, revokeDeviceToken } from "./auth/device-login.js";
 import { extractWebsite } from "./core/extract.js";
+import { loadConfig } from "./config.js";
+import { createPool, createRepository } from "./db/pool.js";
+import { runSweep, sweepDepsFromConfig } from "./jobs/sweeper.js";
 
 function usage(): string {
   return [
@@ -9,11 +12,16 @@ function usage(): string {
     "       wde login [--server <url>] [--client-id <id>] [--scope <scopes>]",
     "                 [--out <file>]",
     "       wde logout --token <token> [--server <url>] [--client-id <id>]",
+    "       wde sweep [--dry-run]",
     "",
     "login: OAuth device-code sign-in for coding-agent CLIs. Prints a",
     "verification URL + code to approve in any browser, then prints",
     "the access token and a ready-to-paste Authorization header.",
     "--out also writes tokens as JSON to a file with 0600 permissions.",
+    "",
+    "sweep: one-shot retention cleanup (expired exports, old terminal",
+    "extractions + files, stale OAuth rows). Needs DATABASE_URL and",
+    "the usual config env; --dry-run counts without deleting.",
     "",
     "Options:",
     "  --out <dir>               Output folder (ZIP written next to it)",
@@ -152,6 +160,33 @@ async function logoutMain(argv: string[]): Promise<number> {
   await revokeDeviceToken({ server, token, clientId });
   console.log("Token revoked.");
   return 0;
+}
+
+async function sweepMain(argv: string[]): Promise<number> {
+  let dryRun = false;
+  for (const arg of argv) {
+    if (arg === "--dry-run") dryRun = true;
+    else if (arg === "-h" || arg === "--help") {
+      console.log(usage());
+      return 0;
+    } else {
+      console.error(`Unknown option: ${arg}\n\n${usage()}`);
+      return 2;
+    }
+  }
+  const config = loadConfig(process.env, { requireDatabase: true });
+  const pool = createPool(config);
+  try {
+    const repo = createRepository(pool);
+    const summary = await runSweep({
+      ...sweepDepsFromConfig(config, repo),
+      dryRun: dryRun || config.sweepDryRun,
+    });
+    console.log(JSON.stringify(summary, null, 2));
+    return summary.fileErrors > 0 ? 1 : 0;
+  } finally {
+    await pool.end().catch(() => undefined);
+  }
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -305,6 +340,7 @@ async function main(argv: string[]): Promise<number> {
   const argv = process.argv.slice(2);
   if (argv[0] === "login") return loginMain(argv.slice(1));
   if (argv[0] === "logout") return logoutMain(argv.slice(1));
+  if (argv[0] === "sweep") return sweepMain(argv.slice(1));
   return main(argv);
 })().then(
   (code) => process.exit(code),

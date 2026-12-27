@@ -3,6 +3,7 @@ import { loadConfig } from "./config.js";
 import { createPool, createRepository } from "./db/pool.js";
 import { createExtractionWorker } from "./jobs/queue.js";
 import { createExportWorker } from "./jobs/export-queue.js";
+import { runSweep, sweepDepsFromConfig } from "./jobs/sweeper.js";
 
 /**
  * Extraction worker process (`npm run worker`).
@@ -47,11 +48,39 @@ touchHeartbeat();
 const heartbeatTimer = setInterval(touchHeartbeat, 15_000);
 heartbeatTimer.unref();
 
+/**
+ * Retention sweeper (v1.1.0): periodic cleanup of expired exports,
+ * old terminal extractions and stale OAuth rows. First run shortly
+ * after startup, then every SWEEP_INTERVAL_SECONDS (0 = disabled).
+ * The repository advisory lock keeps multiple workers from sweeping
+ * at once; failures are logged and retried next interval.
+ */
+let sweepTimer: NodeJS.Timeout | undefined;
+if (config.sweepIntervalMs > 0) {
+  const sweep = () =>
+    void runSweep(sweepDepsFromConfig(config, repo)).catch((error) => {
+      console.error(
+        `[sweep] failed: ${error instanceof Error ? error.message : error}`,
+      );
+    });
+  const firstRun = setTimeout(sweep, 60_000);
+  firstRun.unref();
+  sweepTimer = setInterval(sweep, config.sweepIntervalMs);
+  sweepTimer.unref();
+  console.log(
+    `[worker] retention sweeper every ${config.sweepIntervalMs / 1_000}s` +
+      `${config.sweepDryRun ? " (dry-run)" : ""}`,
+  );
+} else {
+  console.log("[worker] retention sweeper disabled (SWEEP_INTERVAL_SECONDS=0)");
+}
+
 let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(heartbeatTimer);
+  if (sweepTimer) clearInterval(sweepTimer);
   console.log(`[worker] ${signal} received, shutting down…`);
   await worker.close().catch(() => undefined);
   await exportWorker.close().catch(() => undefined);
