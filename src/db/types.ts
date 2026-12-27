@@ -53,6 +53,77 @@ export interface ApiKeyRecord {
   updatedAt: Date;
 }
 
+/* ----------------- OAuth device grant (RFC 8628, v1.0.0) ----------------- */
+
+export type OAuthDeviceCodeStatus =
+  "pending" | "approved" | "denied" | "consumed";
+
+export interface OAuthDeviceCodeRecord {
+  id: string;
+  clientId: string;
+  /** SHA-256 hex of the device code. The raw code is never stored. */
+  deviceCodeHash: string;
+  /** SHA-256 hex of the normalized user code (no dash, uppercase). */
+  userCodeHash: string;
+  requestedScopes: string[];
+  grantedScopes: string[] | null;
+  audience: string;
+  status: OAuthDeviceCodeStatus;
+  ownerId: string | null;
+  projectId: string | null;
+  approvedByApiKeyId: string | null;
+  intervalSeconds: number;
+  lastPolledAt: Date | null;
+  expiresAt: Date;
+  approvedAt: Date | null;
+  consumedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type OAuthTokenKind = "access" | "refresh";
+
+export interface OAuthTokenRecord {
+  id: string;
+  kind: OAuthTokenKind;
+  /** SHA-256 hex of the token. The raw token is never stored. */
+  tokenHash: string;
+  familyId: string;
+  ownerId: string;
+  projectId: string | null;
+  clientId: string;
+  scopes: string[];
+  audience: string;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  replacedById: string | null;
+  lastUsedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreateOAuthDeviceCodeInput {
+  clientId: string;
+  deviceCodeHash: string;
+  userCodeHash: string;
+  requestedScopes: string[];
+  audience: string;
+  intervalSeconds: number;
+  expiresAt: Date;
+}
+
+export interface CreateOAuthTokenInput {
+  kind: OAuthTokenKind;
+  tokenHash: string;
+  familyId: string;
+  ownerId: string;
+  projectId?: string | null;
+  clientId: string;
+  scopes: string[];
+  audience: string;
+  expiresAt: Date;
+}
+
 export interface JobWarning {
   code: string;
   message: string;
@@ -339,6 +410,63 @@ export interface Repository {
     apiKeyId: string,
   ): Promise<ApiKeyRecord | null>;
   touchApiKey(apiKeyId: string): Promise<void>;
+
+  /* OAuth device grant. Like findApiKeysByPrefix, the hash lookups
+     below are authentication lookups (hashes are SHA-256 of
+     high-entropy values); callers must not leak existence. State
+     transitions are conditional updates so a code/token can be
+     claimed exactly once even under concurrent polling. */
+  createOAuthDeviceCode(
+    input: CreateOAuthDeviceCodeInput,
+  ): Promise<OAuthDeviceCodeRecord>;
+  findOAuthDeviceCodeByDeviceHash(
+    deviceCodeHash: string,
+  ): Promise<OAuthDeviceCodeRecord | null>;
+  findOAuthDeviceCodeByUserHash(
+    userCodeHash: string,
+  ): Promise<OAuthDeviceCodeRecord | null>;
+  /** Record a token-endpoint poll (slow_down enforcement). */
+  touchOAuthDeviceCodePoll(id: string, at: Date): Promise<void>;
+  /**
+   * pending -> approved/denied, only while unexpired. Returns the
+   * updated record, or null when the code was not pending (already
+   * decided/consumed/expired) — approval is single-decision.
+   */
+  decideOAuthDeviceCode(
+    id: string,
+    decision: {
+      status: "approved" | "denied";
+      ownerId: string;
+      projectId: string | null;
+      approvedByApiKeyId: string;
+      grantedScopes: string[];
+      now: Date;
+    },
+  ): Promise<OAuthDeviceCodeRecord | null>;
+  /**
+   * approved -> consumed, only while unexpired. Exactly one caller
+   * wins; everyone else gets null (tokens are issued once).
+   */
+  claimOAuthDeviceCode(
+    id: string,
+    now: Date,
+  ): Promise<OAuthDeviceCodeRecord | null>;
+
+  createOAuthToken(input: CreateOAuthTokenInput): Promise<OAuthTokenRecord>;
+  findOAuthTokenByHash(tokenHash: string): Promise<OAuthTokenRecord | null>;
+  touchOAuthToken(id: string, at: Date): Promise<void>;
+  revokeOAuthToken(id: string, at: Date): Promise<void>;
+  revokeOAuthTokenFamily(familyId: string, at: Date): Promise<void>;
+  /**
+   * Atomically retire a refresh token in favour of its replacement:
+   * sets revoked_at + replaced_by_id only if still active. Returns
+   * false when the token was already revoked/expired (reuse).
+   */
+  retireOAuthRefreshToken(
+    id: string,
+    replacedById: string,
+    now: Date,
+  ): Promise<boolean>;
 
   createJob(owner: OwnerScope, input: CreateJobInput): Promise<JobRecord>;
   getJob(owner: OwnerScope, jobId: string): Promise<JobRecord | null>;

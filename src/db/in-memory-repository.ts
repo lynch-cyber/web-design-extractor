@@ -11,6 +11,10 @@ import {
   type ExportRecord,
   type InsertAssetInput,
   type InsertPageInput,
+  type CreateOAuthDeviceCodeInput,
+  type CreateOAuthTokenInput,
+  type OAuthDeviceCodeRecord,
+  type OAuthTokenRecord,
   type JobRecord,
   type LayoutRegionRecord,
   type OwnerScope,
@@ -42,6 +46,8 @@ export class InMemoryRepository implements Repository {
   private components = new Map<string, ComponentRecord>();
   private layoutRegions = new Map<string, LayoutRegionRecord>();
   private responsive = new Map<string, ResponsiveAnalysisRecord>();
+  private oauthDeviceCodes = new Map<string, OAuthDeviceCodeRecord>();
+  private oauthTokens = new Map<string, OAuthTokenRecord>();
 
   private ownedJob(owner: OwnerScope, jobId: string): JobRecord | null {
     const job = this.jobs.get(jobId);
@@ -136,6 +142,170 @@ export class InMemoryRepository implements Repository {
   async touchApiKey(apiKeyId: string): Promise<void> {
     const k = this.apiKeys.get(apiKeyId);
     if (k) k.lastUsedAt = new Date();
+  }
+
+  /* --------------------- OAuth device grant --------------------- */
+
+  async createOAuthDeviceCode(
+    input: CreateOAuthDeviceCodeInput,
+  ): Promise<OAuthDeviceCodeRecord> {
+    const now = new Date();
+    const record: OAuthDeviceCodeRecord = {
+      id: randomUUID(),
+      clientId: input.clientId,
+      deviceCodeHash: input.deviceCodeHash,
+      userCodeHash: input.userCodeHash,
+      requestedScopes: [...input.requestedScopes],
+      grantedScopes: null,
+      audience: input.audience,
+      status: "pending",
+      ownerId: null,
+      projectId: null,
+      approvedByApiKeyId: null,
+      intervalSeconds: input.intervalSeconds,
+      lastPolledAt: null,
+      expiresAt: input.expiresAt,
+      approvedAt: null,
+      consumedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.oauthDeviceCodes.set(record.id, record);
+    return structuredClone(record);
+  }
+
+  async findOAuthDeviceCodeByDeviceHash(
+    deviceCodeHash: string,
+  ): Promise<OAuthDeviceCodeRecord | null> {
+    const found = [...this.oauthDeviceCodes.values()].find(
+      (c) => c.deviceCodeHash === deviceCodeHash,
+    );
+    return found ? structuredClone(found) : null;
+  }
+
+  async findOAuthDeviceCodeByUserHash(
+    userCodeHash: string,
+  ): Promise<OAuthDeviceCodeRecord | null> {
+    const found = [...this.oauthDeviceCodes.values()].find(
+      (c) => c.userCodeHash === userCodeHash,
+    );
+    return found ? structuredClone(found) : null;
+  }
+
+  async touchOAuthDeviceCodePoll(id: string, at: Date): Promise<void> {
+    const c = this.oauthDeviceCodes.get(id);
+    if (c) {
+      c.lastPolledAt = at;
+      c.updatedAt = at;
+    }
+  }
+
+  async decideOAuthDeviceCode(
+    id: string,
+    decision: {
+      status: "approved" | "denied";
+      ownerId: string;
+      projectId: string | null;
+      approvedByApiKeyId: string;
+      grantedScopes: string[];
+      now: Date;
+    },
+  ): Promise<OAuthDeviceCodeRecord | null> {
+    const c = this.oauthDeviceCodes.get(id);
+    if (!c || c.status !== "pending" || c.expiresAt <= decision.now)
+      return null;
+    c.status = decision.status;
+    c.ownerId = decision.ownerId;
+    c.projectId = decision.projectId;
+    c.approvedByApiKeyId = decision.approvedByApiKeyId;
+    c.grantedScopes = [...decision.grantedScopes];
+    c.approvedAt = decision.status === "approved" ? decision.now : null;
+    c.updatedAt = decision.now;
+    return structuredClone(c);
+  }
+
+  async claimOAuthDeviceCode(
+    id: string,
+    now: Date,
+  ): Promise<OAuthDeviceCodeRecord | null> {
+    const c = this.oauthDeviceCodes.get(id);
+    if (!c || c.status !== "approved" || c.expiresAt <= now) return null;
+    c.status = "consumed";
+    c.consumedAt = now;
+    c.updatedAt = now;
+    return structuredClone(c);
+  }
+
+  async createOAuthToken(
+    input: CreateOAuthTokenInput,
+  ): Promise<OAuthTokenRecord> {
+    const now = new Date();
+    const record: OAuthTokenRecord = {
+      id: randomUUID(),
+      kind: input.kind,
+      tokenHash: input.tokenHash,
+      familyId: input.familyId,
+      ownerId: input.ownerId,
+      projectId: input.projectId ?? null,
+      clientId: input.clientId,
+      scopes: [...input.scopes],
+      audience: input.audience,
+      expiresAt: input.expiresAt,
+      revokedAt: null,
+      replacedById: null,
+      lastUsedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.oauthTokens.set(record.id, record);
+    return structuredClone(record);
+  }
+
+  async findOAuthTokenByHash(
+    tokenHash: string,
+  ): Promise<OAuthTokenRecord | null> {
+    const found = [...this.oauthTokens.values()].find(
+      (t) => t.tokenHash === tokenHash,
+    );
+    return found ? structuredClone(found) : null;
+  }
+
+  async touchOAuthToken(id: string, at: Date): Promise<void> {
+    const t = this.oauthTokens.get(id);
+    if (t) {
+      t.lastUsedAt = at;
+      t.updatedAt = at;
+    }
+  }
+
+  async revokeOAuthToken(id: string, at: Date): Promise<void> {
+    const t = this.oauthTokens.get(id);
+    if (t) {
+      t.revokedAt ??= at;
+      t.updatedAt = at;
+    }
+  }
+
+  async revokeOAuthTokenFamily(familyId: string, at: Date): Promise<void> {
+    for (const t of this.oauthTokens.values()) {
+      if (t.familyId === familyId) {
+        t.revokedAt ??= at;
+        t.updatedAt = at;
+      }
+    }
+  }
+
+  async retireOAuthRefreshToken(
+    id: string,
+    replacedById: string,
+    now: Date,
+  ): Promise<boolean> {
+    const t = this.oauthTokens.get(id);
+    if (!t || t.revokedAt || t.expiresAt <= now) return false;
+    t.revokedAt = now;
+    t.replacedById = replacedById;
+    t.updatedAt = now;
+    return true;
   }
 
   async createJob(

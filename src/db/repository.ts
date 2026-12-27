@@ -13,6 +13,12 @@ import {
   type InsertPageInput,
   type JobRecord,
   type LayoutRegionRecord,
+  type CreateOAuthDeviceCodeInput,
+  type CreateOAuthTokenInput,
+  type OAuthDeviceCodeRecord,
+  type OAuthDeviceCodeStatus,
+  type OAuthTokenKind,
+  type OAuthTokenRecord,
   type OwnerScope,
   type Page,
   type PageRecord,
@@ -68,6 +74,43 @@ interface ApiKeyRow extends QueryResultRow {
   last_used_at: Date | null;
   expires_at: Date | null;
   revoked_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+interface OAuthDeviceCodeRow extends QueryResultRow {
+  id: string;
+  client_id: string;
+  device_code_hash: string;
+  user_code_hash: string;
+  requested_scopes: string[];
+  granted_scopes: string[] | null;
+  audience: string;
+  status: OAuthDeviceCodeStatus;
+  owner_id: string | null;
+  project_id: string | null;
+  approved_by_api_key_id: string | null;
+  interval_seconds: number;
+  last_polled_at: Date | null;
+  expires_at: Date;
+  approved_at: Date | null;
+  consumed_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+interface OAuthTokenRow extends QueryResultRow {
+  id: string;
+  kind: OAuthTokenKind;
+  token_hash: string;
+  family_id: string;
+  owner_id: string;
+  project_id: string | null;
+  client_id: string;
+  scopes: string[];
+  audience: string;
+  expires_at: Date;
+  revoked_at: Date | null;
+  replaced_by_id: string | null;
+  last_used_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -160,6 +203,43 @@ const toApiKey = (r: ApiKeyRow): ApiKeyRecord => ({
   lastUsedAt: r.last_used_at,
   expiresAt: r.expires_at,
   revokedAt: r.revoked_at,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+const toOAuthDeviceCode = (r: OAuthDeviceCodeRow): OAuthDeviceCodeRecord => ({
+  id: r.id,
+  clientId: r.client_id,
+  deviceCodeHash: r.device_code_hash,
+  userCodeHash: r.user_code_hash,
+  requestedScopes: r.requested_scopes,
+  grantedScopes: r.granted_scopes,
+  audience: r.audience,
+  status: r.status,
+  ownerId: r.owner_id,
+  projectId: r.project_id,
+  approvedByApiKeyId: r.approved_by_api_key_id,
+  intervalSeconds: r.interval_seconds,
+  lastPolledAt: r.last_polled_at,
+  expiresAt: r.expires_at,
+  approvedAt: r.approved_at,
+  consumedAt: r.consumed_at,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+const toOAuthToken = (r: OAuthTokenRow): OAuthTokenRecord => ({
+  id: r.id,
+  kind: r.kind,
+  tokenHash: r.token_hash,
+  familyId: r.family_id,
+  ownerId: r.owner_id,
+  projectId: r.project_id,
+  clientId: r.client_id,
+  scopes: r.scopes,
+  audience: r.audience,
+  expiresAt: r.expires_at,
+  revokedAt: r.revoked_at,
+  replacedById: r.replaced_by_id,
+  lastUsedAt: r.last_used_at,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -457,6 +537,174 @@ export class PgRepository implements Repository {
       `UPDATE api_keys SET last_used_at = now() WHERE id = $1`,
       [apiKeyId],
     );
+  }
+
+  /* --------------------- OAuth device grant --------------------- */
+
+  async createOAuthDeviceCode(
+    input: CreateOAuthDeviceCodeInput,
+  ): Promise<OAuthDeviceCodeRecord> {
+    const { rows } = await this.db.query<OAuthDeviceCodeRow>(
+      `INSERT INTO oauth_device_codes
+         (client_id, device_code_hash, user_code_hash, requested_scopes,
+          audience, interval_seconds, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+      [
+        input.clientId,
+        input.deviceCodeHash,
+        input.userCodeHash,
+        input.requestedScopes,
+        input.audience,
+        input.intervalSeconds,
+        input.expiresAt,
+      ],
+    );
+    return toOAuthDeviceCode(rows[0] as OAuthDeviceCodeRow);
+  }
+
+  async findOAuthDeviceCodeByDeviceHash(
+    deviceCodeHash: string,
+  ): Promise<OAuthDeviceCodeRecord | null> {
+    const { rows } = await this.db.query<OAuthDeviceCodeRow>(
+      `SELECT * FROM oauth_device_codes WHERE device_code_hash = $1`,
+      [deviceCodeHash],
+    );
+    return rows[0] ? toOAuthDeviceCode(rows[0]) : null;
+  }
+
+  async findOAuthDeviceCodeByUserHash(
+    userCodeHash: string,
+  ): Promise<OAuthDeviceCodeRecord | null> {
+    const { rows } = await this.db.query<OAuthDeviceCodeRow>(
+      `SELECT * FROM oauth_device_codes WHERE user_code_hash = $1`,
+      [userCodeHash],
+    );
+    return rows[0] ? toOAuthDeviceCode(rows[0]) : null;
+  }
+
+  async touchOAuthDeviceCodePoll(id: string, at: Date): Promise<void> {
+    await this.db.query(
+      `UPDATE oauth_device_codes SET last_polled_at = $2 WHERE id = $1`,
+      [id, at],
+    );
+  }
+
+  async decideOAuthDeviceCode(
+    id: string,
+    decision: {
+      status: "approved" | "denied";
+      ownerId: string;
+      projectId: string | null;
+      approvedByApiKeyId: string;
+      grantedScopes: string[];
+      now: Date;
+    },
+  ): Promise<OAuthDeviceCodeRecord | null> {
+    const { rows } = await this.db.query<OAuthDeviceCodeRow>(
+      `UPDATE oauth_device_codes
+         SET status = $2, owner_id = $3, project_id = $4,
+             approved_by_api_key_id = $5, granted_scopes = $6,
+             approved_at = CASE WHEN $2 = 'approved' THEN $7::timestamptz END
+       WHERE id = $1 AND status = 'pending' AND expires_at > $7
+       RETURNING *`,
+      [
+        id,
+        decision.status,
+        decision.ownerId,
+        decision.projectId,
+        decision.approvedByApiKeyId,
+        decision.grantedScopes,
+        decision.now,
+      ],
+    );
+    return rows[0] ? toOAuthDeviceCode(rows[0]) : null;
+  }
+
+  async claimOAuthDeviceCode(
+    id: string,
+    now: Date,
+  ): Promise<OAuthDeviceCodeRecord | null> {
+    const { rows } = await this.db.query<OAuthDeviceCodeRow>(
+      `UPDATE oauth_device_codes
+         SET status = 'consumed', consumed_at = $2
+       WHERE id = $1 AND status = 'approved' AND expires_at > $2
+       RETURNING *`,
+      [id, now],
+    );
+    return rows[0] ? toOAuthDeviceCode(rows[0]) : null;
+  }
+
+  async createOAuthToken(
+    input: CreateOAuthTokenInput,
+  ): Promise<OAuthTokenRecord> {
+    const { rows } = await this.db.query<OAuthTokenRow>(
+      `INSERT INTO oauth_tokens
+         (kind, token_hash, family_id, owner_id, project_id, client_id,
+          scopes, audience, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING *`,
+      [
+        input.kind,
+        input.tokenHash,
+        input.familyId,
+        input.ownerId,
+        input.projectId ?? null,
+        input.clientId,
+        input.scopes,
+        input.audience,
+        input.expiresAt,
+      ],
+    );
+    return toOAuthToken(rows[0] as OAuthTokenRow);
+  }
+
+  async findOAuthTokenByHash(
+    tokenHash: string,
+  ): Promise<OAuthTokenRecord | null> {
+    const { rows } = await this.db.query<OAuthTokenRow>(
+      `SELECT * FROM oauth_tokens WHERE token_hash = $1`,
+      [tokenHash],
+    );
+    return rows[0] ? toOAuthToken(rows[0]) : null;
+  }
+
+  async touchOAuthToken(id: string, at: Date): Promise<void> {
+    await this.db.query(
+      `UPDATE oauth_tokens SET last_used_at = $2 WHERE id = $1`,
+      [id, at],
+    );
+  }
+
+  async revokeOAuthToken(id: string, at: Date): Promise<void> {
+    await this.db.query(
+      `UPDATE oauth_tokens SET revoked_at = COALESCE(revoked_at, $2)
+       WHERE id = $1`,
+      [id, at],
+    );
+  }
+
+  async revokeOAuthTokenFamily(familyId: string, at: Date): Promise<void> {
+    await this.db.query(
+      `UPDATE oauth_tokens SET revoked_at = COALESCE(revoked_at, $2)
+       WHERE family_id = $1`,
+      [familyId, at],
+    );
+  }
+
+  async retireOAuthRefreshToken(
+    id: string,
+    replacedById: string,
+    now: Date,
+  ): Promise<boolean> {
+    const { rows } = await this.db.query(
+      `UPDATE oauth_tokens
+         SET revoked_at = $3, replaced_by_id = $2
+       WHERE id = $1 AND revoked_at IS NULL AND expires_at > $3
+       RETURNING id`,
+      [id, replacedById, now],
+    );
+    return rows.length > 0;
   }
 
   /* -------------------------------- jobs -------------------------------- */
