@@ -10,8 +10,10 @@ metadata:
 
 # Extract a website
 
-> Status (v0.7.0): the REST API exists; the MCP server does not yet
-> (Milestone 4). Use the REST workflow in `docs/CLIENT-SETUP.md`.
+> Status (v0.8.0): REST API and MCP server both exist. Prefer the
+> MCP tools (`extract_website`, `get_extraction_status`, …) when
+> registered; otherwise use the REST workflow in
+> `docs/CLIENT-SETUP.md`. See `docs/MCP.md`.
 
 ## Safety and scope
 
