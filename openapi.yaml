@@ -1,12 +1,16 @@
 openapi: 3.1.0
 info:
   title: Web Design Extractor API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Async website design extraction jobs for authorized analysis.
 
     Authentication: every `/v1/*` endpoint requires
-    `Authorization: Bearer <API_KEY>` (create keys with
+    `Authorization: Bearer <API_KEY>` (or an OAuth device-grant
+    access token). The two download endpoints additionally accept
+    a short-lived HMAC-signed URL (`?exp=&sig=`, minted via the
+    `download-url` endpoints or returned by MCP tools) with no
+    bearer credential; tampered/expired signatures are 403. (create keys with
     `npm run create-api-key -- --owner <owner-id>`; only the SHA-256
     hash is stored). Scopes: `extract:read` (read jobs/pages/assets/
     screenshots/exports, download) and `extract:write` (create/cancel
@@ -485,15 +489,22 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
   /v1/exports/{id}/download:
     get:
-      summary: Download a completed export (attachment, owner-scoped)
+      summary: Download a completed export (attachment, owner-scoped or signed URL)
       operationId: downloadExport
+      security:
+        - bearerAuth: []
+        - {}
       description: |
         Always served as `Content-Disposition: attachment` with
         `X-Content-Type-Options: nosniff` and
         `Cache-Control: private, no-store` — including JSON exports
-        and ZIPs containing SVG/active content.
+        and ZIPs containing SVG/active content. Either a bearer
+        credential with extract:read, or a valid signed URL
+        (`exp` + `sig` query params, see download-url minting).
       parameters:
         - $ref: "#/components/parameters/ExportId"
+        - $ref: "#/components/parameters/SignedExp"
+        - $ref: "#/components/parameters/SignedSig"
       responses:
         "200":
           description: Export file
@@ -513,6 +524,102 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "410":
           description: Export expired (EXPORT_EXPIRED) or file unavailable (EXPORT_UNAVAILABLE)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/exports/{id}/download-url:
+    post:
+      summary: Mint a short-lived signed download URL for an export
+      operationId: mintExportDownloadUrl
+      description: |
+        Owner-authenticated (extract:read). The returned URL is a
+        credential until it expires (default 5 minutes,
+        SIGNED_URL_TTL_SECONDS); it is not single-use. Cross-owner
+        ids are 404.
+      parameters:
+        - $ref: "#/components/parameters/ExportId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        "200":
+          description: Signed URL + expiry
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SignedDownloadUrl" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Export not completed (EXPORT_NOT_READY)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: Export expired (EXPORT_EXPIRED)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/assets/{id}/download:
+    get:
+      summary: Download one stored asset/screenshot (attachment, owner-scoped or signed URL)
+      operationId: downloadAsset
+      security:
+        - bearerAuth: []
+        - {}
+      description: |
+        Attachment + nosniff + no-store, like export downloads.
+        Either a bearer credential with extract:read, or a valid
+        signed URL (`exp` + `sig`).
+      parameters:
+        - $ref: "#/components/parameters/AssetId"
+        - $ref: "#/components/parameters/SignedExp"
+        - $ref: "#/components/parameters/SignedSig"
+      responses:
+        "200":
+          description: Asset file
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "410":
+          description: Asset bytes not stored or file unavailable (DOWNLOAD_UNAVAILABLE)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/assets/{id}/download-url:
+    post:
+      summary: Mint a short-lived signed download URL for an asset
+      operationId: mintAssetDownloadUrl
+      description: Owner-authenticated (extract:read); cross-owner ids are 404.
+      parameters:
+        - $ref: "#/components/parameters/AssetId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        "200":
+          description: Signed URL + expiry
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SignedDownloadUrl" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "410":
+          description: Asset bytes not stored (DOWNLOAD_UNAVAILABLE)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -650,6 +757,24 @@ components:
       required: true
       description: Export id (malformed UUIDs are 400, unknown/cross-owner ids are 404)
       schema: { type: string, format: uuid }
+    AssetId:
+      in: path
+      name: id
+      required: true
+      description: Asset id (malformed UUIDs are 400, unknown/cross-owner ids are 404)
+      schema: { type: string, format: uuid }
+    SignedExp:
+      in: query
+      name: exp
+      required: false
+      description: Signed-URL expiry (unix seconds); with `sig`, replaces bearer auth
+      schema: { type: integer }
+    SignedSig:
+      in: query
+      name: sig
+      required: false
+      description: Signed-URL HMAC-SHA256 signature (base64url); treat as a credential until expiry
+      schema: { type: string }
     Limit:
       in: query
       name: limit
@@ -696,6 +821,18 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
   schemas:
+    SignedDownloadUrl:
+      type: object
+      properties:
+        url:
+          {
+            type: string,
+            description: Absolute signed URL (credential until expiry),
+          }
+        path: { type: string, description: Path + query only }
+        expiresAt: { type: string, format: date-time }
+        expiresInSeconds: { type: integer }
+
     Error:
       type: object
       required: [error]

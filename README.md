@@ -7,7 +7,7 @@ render a page, collect its design assets, and package them (manifest +
 ZIP + screenshots) so a coding agent can study the design before writing
 frontend code.
 
-**Status: Milestones 1–5 complete, OAuth device grant for CLIs (v1.0.0).** Core extractor with
+**Status: Milestones 1–5 complete, OAuth device grant for CLIs, production hardening (v1.1.0).** Core extractor with
 bounded same-origin crawl,
 visual intelligence (design tokens / layout regions / inferred
 component patterns / responsive comparison, all with confidence +
@@ -191,6 +191,15 @@ bounds, skipped-page reasons, manifest/ZIP v1.0 structure, design
 tokens/regions/components/responsive changes with evidence, and that
 blocked targets are never reached.
 
+Production hardening (v1.1.0): short-lived HMAC-signed download
+URLs for exports/assets (`POST .../download-url`, also returned by
+MCP tools; `WDE_SIGNING_SECRET` required in production) and a
+retention sweeper in the worker (expired exports, terminal
+extractions older than `RETENTION_EXTRACTION_DAYS`, stale OAuth
+rows; `wde sweep [--dry-run]` one-shot). See
+[`docs/SECURITY.md`](docs/SECURITY.md) for the egress-firewall
+guidance that must accompany any hosted deployment.
+
 ## Not yet implemented
 
 - Redirect-based OAuth (authorization code + PKCE) for MCP: auth
@@ -199,9 +208,8 @@ blocked targets are never reached.
   redirect OAuth, cannot connect directly — see
   [`docs/CLIENT-SETUP.md`](docs/CLIENT-SETUP.md).
 - MCP resources/prompts (tools only).
-- Signed/short-lived download URLs (exports are downloaded with the
-  API key), export/job retention sweeper, metrics endpoint,
-  `robots.txt` handling.
+- Metrics endpoint, `robots.txt` handling, S3 storage backend
+  (local filesystem only today).
 
 Contracts and plans: [`openapi.yaml`](openapi.yaml),
 [`docs/API.md`](docs/API.md),

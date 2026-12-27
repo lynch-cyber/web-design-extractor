@@ -63,9 +63,31 @@ x-app-env: &app-env
   RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
   CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
   EXPORT_TTL_HOURS: ${EXPORT_TTL_HOURS:-24}
+  # Signed download URLs (v1.1.0): REQUIRED in production — the API
+  # refuses to start without a >=32-char secret. Generate with
+  # `openssl rand -hex 32` and set it in .env. Never commit it.
+  WDE_SIGNING_SECRET: ${WDE_SIGNING_SECRET:-}
+  SIGNED_URL_TTL_SECONDS: ${SIGNED_URL_TTL_SECONDS:-300}
+  # Retention sweeper in the worker (0 disables the periodic sweep).
+  SWEEP_INTERVAL_SECONDS: ${SWEEP_INTERVAL_SECONDS:-3600}
+  SWEEP_BATCH_SIZE: ${SWEEP_BATCH_SIZE:-100}
+  SWEEP_DRY_RUN: ${SWEEP_DRY_RUN:-false}
+  RETENTION_EXTRACTION_DAYS: ${RETENTION_EXTRACTION_DAYS:-30}
+  RETENTION_OAUTH_GRACE_DAYS: ${RETENTION_OAUTH_GRACE_DAYS:-7}
+  # OAuth issuer/audience base (device grant); set to the real
+  # HTTPS URL behind a TLS proxy.
+  WDE_PUBLIC_URL: ${WDE_PUBLIC_URL:-}
+  OAUTH_CLIENT_IDS: ${OAUTH_CLIENT_IDS:-}
   # DANGER: leave empty except for local fixture testing (see
   # .env.example). Passing it through here is explicit, never default.
   ALLOW_PRIVATE_TARGETS: ${ALLOW_PRIVATE_TARGETS:-}
+
+# Bound container log growth on every service.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 x-app-hardening: &app-hardening
   cap_drop:
@@ -75,6 +97,7 @@ x-app-hardening: &app-hardening
   read_only: true
   tmpfs:
     - /tmp:size=512m,mode=1777
+  logging: *default-logging
   restart: unless-stopped
 
 services:
@@ -97,6 +120,13 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+          pids: 256
     healthcheck:
       test:
         [
@@ -125,6 +155,13 @@ services:
       - SETUID
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+          pids: 128
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -137,7 +174,7 @@ services:
   # no-op (schema_migrations bookkeeping + advisory lock).
   migrate:
     build: .
-    image: web-design-extractor:1.0.0
+    image: web-design-extractor:1.1.0
     command: ["node", "dist/db/migrate-cli.js"]
     environment: *app-env
     networks:
@@ -149,6 +186,13 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+          pids: 128
     depends_on:
       postgres:
         condition: service_healthy
@@ -156,7 +200,7 @@ services:
 
   api:
     build: .
-    image: web-design-extractor:1.0.0
+    image: web-design-extractor:1.1.0
     command: ["node", "dist/api/server.js"]
     environment: *app-env
     # Loopback only by default. Put a TLS reverse proxy in front
@@ -195,7 +239,7 @@ services:
 
   worker:
     build: .
-    image: web-design-extractor:1.0.0
+    image: web-design-extractor:1.1.0
     command: ["node", "dist/worker.js"]
     environment: *app-env
     volumes:
