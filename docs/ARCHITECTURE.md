@@ -1,6 +1,6 @@
 # Architecture and module boundaries
 
-Status: Milestones 1–5 + OAuth device grant implemented (v1.0.0). Anything below marked
+Status: Milestones 1–5 + OAuth device grant + production hardening implemented (v1.1.0). Anything below marked
 _(planned)_ does not exist yet. See
 [`IMPLEMENTATION-STATUS.md`](IMPLEMENTATION-STATUS.md).
 
@@ -11,7 +11,9 @@ _(planned)_ does not exist yet. See
    readiness. Enqueues jobs; never runs a browser.
 2. **Worker process** (`src/worker.ts`): BullMQ extraction + export
    workers. Runs Playwright/Chromium and export generation. Writes a
-   heartbeat file for container healthchecks (liveness only).
+   heartbeat file for container healthchecks (liveness only). Also
+   runs the retention sweeper (`src/jobs/sweeper.ts`, advisory-lock
+   guarded; one-shot via `wde sweep`).
 3. **Migrate command** (`src/db/migrate-cli.ts`): one-shot explicit
    SQL migrations. API/worker never create tables at startup.
 4. **PostgreSQL**: jobs, pages, assets, exports, API keys (hashes
@@ -74,7 +76,7 @@ GET /v1/exports/:id/download (owner-checked, attachment, nosniff)
   manifest warning.
 - `src/db/` — pool, owner-scoped repository (Postgres + in-memory for
   tests), migration runner.
-- `src/auth/` — API key issue/verify (hash-only storage, scopes).
+- `src/auth/` — API key issue/verify (hash-only storage, scopes), OAuth device grant, HMAC signed download URLs.
 - `src/jobs/` — queue producers/workers, job service, processor,
   error classification/sanitization, export queue.
 - `src/exports/` — export generation from stored job files.
@@ -101,5 +103,4 @@ path today; see the README quickstart.
 ## Planned (not built)
 
 - OAuth 2.1 for MCP, MCP resources/prompts.
-- S3-compatible storage, signed download URLs, retention sweeper,
-  metrics endpoint.
+- S3-compatible storage, metrics endpoint.

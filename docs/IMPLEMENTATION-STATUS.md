@@ -5,8 +5,10 @@ Honest status per milestone (brief §14): **implemented**, **tested**,
 [`CODING-AGENT-BRIEF.md`](CODING-AGENT-BRIEF.md); detailed per-stage
 notes are in [`IMPLEMENTATION-NOTES.md`](IMPLEMENTATION-NOTES.md).
 
-Current version: **1.0.0** — Milestones 1–5 (brief scope) complete,
-plus OAuth device grant for coding-agent CLIs (v1.0.0);
+Current version: **1.1.0** — Milestones 1–5 (brief scope) complete,
+plus OAuth device grant for coding-agent CLIs (v1.0.0) and
+production hardening (v1.1.0: signed download URLs, retention
+sweeper, egress guidance, compose log/resource limits);
 Docker runtime verified in CI (2026-12-27).
 
 ## Milestone 1 — Reliable extraction engine
@@ -278,4 +280,6 @@ See [`SECURITY.md`](SECURITY.md). In short:
    rules blocking non-public destinations from the worker.
 3. **Docker runtime verified in CI** (above); a production host
    still needs the egress firewall in item 2.
-4. No signed download URLs, no export/job retention sweeper yet.
+4. Signed download URLs and the retention sweeper shipped in
+   v1.1.0 (see SECURITY.md); the egress firewall in item 2 remains
+   operator-applied infrastructure, with guidance now documented.

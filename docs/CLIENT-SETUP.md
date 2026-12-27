@@ -3,17 +3,19 @@
 How coding agents use Web Design Extractor: register the MCP
 server, install the Agent Skills, or fall back to REST.
 
-> Status (v1.0.0): MCP server (Streamable HTTP `/mcp` + stdio
+> Status (v1.1.0): MCP server (Streamable HTTP `/mcp` + stdio
 > `wde-mcp`), three Agent Skills in `skills/`, and the REST API all
 > exist. Config formats below were checked against each client's
 > official documentation on 2026-12-27 (OpenCode added
 > 2026-12-28); client UIs change often,
 > so follow the linked official docs if your menus differ. The
 > MCP workflow itself is verified end-to-end locally (stdio server
-> process against a fixture site, in `npm run smoke`); it has
-> **not** been tested inside the real ChatGPT / Claude Code /
-> Cursor / OpenCode applications. The OAuth device
-> flow is verified locally (integration tests + smoke).
+> process against a fixture site, in `npm run smoke`) and inside
+> real OpenCode 1.19.6 (device-login token connected; wrong token
+> rejected); it has **not** been tested inside the real ChatGPT /
+> Claude Code / Cursor applications. Since v1.1.0, MCP download
+> references are short-lived signed URLs (no API key needed until
+> expiry) — see `docs/MCP.md`.
 
 ## 0. Prerequisites (all clients)
 

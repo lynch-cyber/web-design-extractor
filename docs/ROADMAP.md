@@ -23,7 +23,7 @@ status lives in [`IMPLEMENTATION-STATUS.md`](IMPLEMENTATION-STATUS.md).
 - [x] Dockerfile (multi-stage) + compose stack + CI + formatter
 - [x] Docker build/compose smoke verified in GitHub Actions CI
       (2026-12-27; no Docker on the dev machine)
-- [ ] Signed short-lived download URLs; export/job retention sweeper
+- [x] Signed short-lived download URLs; export/job retention sweeper (v1.1.0)
 - [ ] Metrics endpoint (queue depth, duration, failure rate, bytes)
 
 ## Milestone 2 — Visual intelligence (v0.7.0)
@@ -81,9 +81,16 @@ status lives in [`IMPLEMENTATION-STATUS.md`](IMPLEMENTATION-STATUS.md).
 - [ ] Authorization-code + PKCE flow (browser clients / ChatGPT
       web) — deliberately out of scope for this release
 
-## Production hardening (cross-cutting)
+## Production hardening (v1.1.0)
 
-- [ ] Infrastructure egress firewall/proxy for the worker
-      (DNS-rebinding TOCTOU mitigation)
+- [x] HMAC-signed short-lived download URLs (exports/assets,
+      MCP-returned), `WDE_SIGNING_SECRET` required in production
+- [x] Retention sweeper (worker-periodic + `wde sweep`): expired
+      exports, old terminal extractions + files, stale OAuth rows
+- [x] Egress firewall guidance documented (operator-applied;
+      compose alone does not enforce it) + compose log rotation /
+      resource limits on data services
+- [ ] Infrastructure egress firewall/proxy actually deployed
+      (DNS-rebinding TOCTOU mitigation) — operator responsibility
 - [ ] S3-compatible storage implementation
 - [ ] Load/security testing, audit logging

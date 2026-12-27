@@ -60,7 +60,7 @@ A website extractor is an SSRF-capable service. Treat every submitted URL, redir
 - [ ] Resource exhaustion / crawl trap
 - [ ] Secret leakage in logs or manifests
 
-## Implementation status (Milestones 1–5 + OAuth device grant, v1.0.0)
+## Implementation status (Milestones 1–5 + OAuth device grant + production hardening, v1.1.0)
 
 Implemented in `src/security/url-policy.ts` and `src/core/extract.ts`:
 
@@ -125,11 +125,33 @@ Implemented in `src/security/url-policy.ts` and `src/core/extract.ts`:
   enforced while streaming, MIME signature validation, generated
   hash-based storage keys, traversal-safe ZIP entry names.
 
-Not yet implemented from the required-controls list above:
-short-lived **signed download URLs** (downloads currently require the
-API key — the safe default, but not shareable links), a separate
-asset origin, decompressed-image dimension limits, `robots.txt`
-policy handling, and an export/job retention sweeper.
+- Signed download URLs (v1.1.0): HMAC-SHA256, bound to owner +
+  resource type/id + expiry (default 5 minutes,
+  `SIGNED_URL_TTL_SECONDS`), constant-time verification, minted
+  only by the authenticated owner (read scope, cross-owner mint = 404) or returned by MCP tools. Tampered/expired = 403, missing
+  resource = 404. Deliberately **not single-use** (retries/resume
+  within the TTL); anyone holding the URL can download until it
+  expires, so treat it as a credential — the API logger scrubs
+  `sig` from request URLs. `WDE_SIGNING_SECRET` (>= 32 chars) is
+  required when `NODE_ENV=production`; startup fails without it.
+  In dev/test an ephemeral secret is generated with a warning.
+  Rotating the secret invalidates outstanding URLs.
+- Retention sweeper (v1.1.0): worker-periodic (default hourly,
+  `SWEEP_INTERVAL_SECONDS`, 0 disables) plus `wde sweep
+[--dry-run]`. Deletes expired terminal exports + files, terminal
+  extractions older than `RETENTION_EXTRACTION_DAYS` (default 30,
+  0 = keep forever) with their files, and OAuth device codes /
+  tokens expired beyond `RETENTION_OAUTH_GRACE_DAYS` (default 7;
+  tokens only after expiry + grace so refresh-reuse detection
+  keeps working). Bounded batches (`SWEEP_BATCH_SIZE`), Postgres
+  advisory lock across workers, conditional deletes re-check
+  status/expiry, queued/running work is never touched, rows are
+  deleted before files (a crash leaves an orphan file, never a
+  dangling row), summary logs carry counts only.
+
+Not yet implemented from the required-controls list above: a
+separate asset origin, decompressed-image dimension limits, and
+`robots.txt` policy handling.
 
 Residual risk — DNS rebinding TOCTOU: addresses are validated at check
 time, but the browser/fetch stack resolves the hostname again when
@@ -140,6 +162,50 @@ connection. Closing this fully requires IP-pinned connections
 that blocks non-public destinations at the network layer. Until then,
 do not run this against untrusted URLs from a network position that can
 reach sensitive internal services.
+
+### Egress firewall guidance (operator-applied)
+
+Compose alone does **not** enforce egress control: the worker sits
+on the internal `data` network (Postgres/Redis) and the `egress`
+bridge (public internet), so a DNS-rebinding TOCTOU or a browser
+compromise could still attempt non-public destinations. Hosted
+deployments must add network-layer egress rules around the worker
+that **deny** at least: `169.254.169.254/32` and `169.254.0.0/16`
+(cloud metadata / link-local), `10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16` (RFC1918 — except the compose `data` subnet the
+worker legitimately needs for Postgres/Redis), `100.64.0.0/10`
+(CGNAT), `127.0.0.0/8` (loopback), `192.0.0.0/24`, `198.18.0.0/15`,
+`240.0.0.0/4`, and IPv6 `::1/128`, `fc00::/7`, `fe80::/10`,
+`ff00::/8` — while allowing DNS to your resolver and TCP 80/443 to
+public addresses. Examples (adapt to your topology; these are
+guidance, not applied by this repo):
+
+```bash
+# nftables sketch on the Docker host, applied to the worker's
+# egress bridge interface (find it via `docker network inspect`):
+#   table inet wde_egress {
+#     chain forward {
+#       type filter hook forward priority 0;
+#       iifname "br-<egress>" ip daddr { 169.254.0.0/16, 10.0.0.0/8,
+#         172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 127.0.0.0/8,
+#         192.0.0.0/24, 198.18.0.0/15, 240.0.0.0/4 } drop
+#       iifname "br-<egress>" ip6 daddr { ::1/128, fc00::/7,
+#         fe80::/10, ff00::/8 } drop
+#     }
+#   }
+# iptables equivalent: DOCKER-USER chain DROP rules per range.
+# Cloud: put the worker host/subnet behind a security group /
+# firewall policy with the same deny list, or route egress through
+# an allowlisting forward proxy (which also closes the rebinding
+# gap if the proxy resolves and pins destinations).
+```
+
+Verify after applying: from inside the worker container, a request
+to `http://169.254.169.254/` and to a LAN address must fail at the
+network layer, while `https://example.com` extraction still works
+and Postgres/Redis on `data` stay reachable. Also keep the API on
+loopback or behind a TLS reverse proxy, and never publish
+Postgres/Redis ports.
 
 Proxy note: if `HTTPS_PROXY`/`ALL_PROXY` environment variables are set,
 browser egress goes through that proxy (with `NO_PROXY` bypass). The

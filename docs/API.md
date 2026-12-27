@@ -200,4 +200,14 @@ confidence + evidence; jobs that predate M2 keep honest
 are always `Content-Disposition: attachment` with
 `X-Content-Type-Options: nosniff` and `Cache-Control: private,
 no-store`, owner-checked on every request — including ZIPs containing
-SVG/active content. There are no signed/public download URLs yet.
+SVG/active content.
+
+Signed download URLs (v1.1.0): `POST /v1/exports/:id/download-url`
+and `POST /v1/assets/:id/download-url` (owner-authenticated,
+`extract:read`; cross-owner = 404) mint a short-lived HMAC-signed
+URL (default 5 minutes, `SIGNED_URL_TTL_SECONDS`) for
+`GET /v1/exports/:id/download?exp=&sig=` /
+`GET /v1/assets/:id/download?exp=&sig=`, usable without a bearer
+credential until expiry. The signature binds owner + resource +
+expiry; tampered/expired = 403. Not single-use — treat the URL as
+a credential. MCP tools return these URLs directly.

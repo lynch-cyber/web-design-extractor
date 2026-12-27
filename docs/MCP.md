@@ -1,6 +1,6 @@
 # MCP integration
 
-> **Status: implemented (Milestone 4, v0.8.0; current release v1.0.0).** Streamable HTTP at
+> **Status: implemented (Milestone 4, v0.8.0; current release v1.1.0).** Streamable HTTP at
 > `/mcp` on the API process, plus a stdio adapter (`wde-mcp`) for
 > local desktop/CLI clients. Built on the official MCP TypeScript
 > SDK (`@modelcontextprotocol/server`, pinned in the lockfile).
@@ -62,17 +62,18 @@ Extraction and export are asynchronous: start, then poll.
 | `get_components`        | `jobId`, optional `type`, pagination                                                                                                           | inferred component patterns (heuristic, labeled)                   | read  |
 | `get_screenshots`       | `jobId`, pagination                                                                                                                            | screenshot metadata references (no image bytes)                    | read  |
 | `export_project`        | `jobId`, `format` (`zip`/`json`)                                                                                                               | export record (`queued`)                                           | write |
-| `get_export_status`     | `exportId`                                                                                                                                     | status; when completed, scoped REST download path                  | read  |
+| `get_export_status`     | `exportId`                                                                                                                                     | status; when completed, signed download URL                        | read  |
 
 Rules baked into the implementation:
 
 - Strict Zod input schemas (unknown fields rejected); invalid
   input returns a tool validation error.
 - Compact JSON summaries with pagination (`limit` ≤ 200). Asset and
-  screenshot **bytes are never inlined** (no base64): bytes ship
-  inside `export_project` ZIPs, downloaded via
-  `GET /v1/exports/:id/download` with the same API key. There are
-  no signed/public download URLs.
+  screenshot **bytes are never inlined** (no base64): downloads use
+  short-lived HMAC-signed URLs (v1.1.0, default 5 minutes) returned
+  by `get_export_status`, `get_asset_details` and `get_screenshots`
+  — no API key needed until expiry, not single-use, treat the URL
+  as a credential. The bearer-authenticated download routes remain.
 - `extract_website` goes through the same SSRF target validation
   and queue path as `POST /v1/extractions`: private/loopback/
   metadata targets are rejected with `TARGET_BLOCKED`.
@@ -140,7 +141,8 @@ source checkout. Diagnostics go to stderr; stdout is the MCP wire.
 3. Read `get_pages`, `get_assets`, `get_design_tokens`,
    `get_components`, `get_screenshots` as needed (paginated).
 4. `export_project` → export id; poll `get_export_status`; when
-   `completed`, download the ZIP via the REST path in
+   `completed`, download the ZIP via the signed `download.url`
+   (expires in minutes; re-poll for a fresh one) or via
    `links.download` with the same API key.
 
 ## Known limitations
@@ -150,7 +152,6 @@ source checkout. Diagnostics go to stderr; stdout is the MCP wire.
   client registration, so redirect-OAuth browser clients (ChatGPT
   on the web) cannot connect directly.
 - No MCP resources/prompts yet — tools only.
-- No signed download URLs (same limitation as REST).
 - HTTP responses are JSON (tools emit no mid-call notifications);
   legacy 2025-era stateless clients are served by the SDK's
   stateless fallback.
