@@ -1,0 +1,915 @@
+openapi: 3.1.0
+info:
+  title: Web Design Extractor API
+  version: 0.7.0
+  description: |
+    Async website design extraction jobs for authorized analysis.
+
+    Authentication: every `/v1/*` endpoint requires
+    `Authorization: Bearer <API_KEY>` (create keys with
+    `npm run create-api-key -- --owner <owner-id>`; only the SHA-256
+    hash is stored). Scopes: `extract:read` (read jobs/pages/assets/
+    screenshots/exports, download) and `extract:write` (create/cancel
+    extractions, create exports; write implies read). A read-only key
+    gets 403 on write endpoints. Resources belonging to another owner
+    (or another project, for project-scoped keys) return 404, exactly
+    like non-existent ones.
+
+    All errors use the envelope
+    `{ "error": { "code": "...", "message": "...", "requestId": "req_..." } }`
+    and every response carries an `x-request-id` header. Requests are
+    rate-limited per owner + IP (default 120/minute; 429 RATE_LIMITED).
+
+    Pagination is limit/offset everywhere: `limit` 1-200 (default 50),
+    `offset` >= 0 (default 0); list responses are
+    `{ data: [...], pagination: { limit, offset, total } }`.
+
+    Crawl options are honored: `quick` extracts exactly one page,
+    `deep`/`visual` crawl same-origin up to `maxPages`/`maxDepth`
+    (external crawling only with `crawlExternal: true`; external
+    CDN assets are captured unless `includeExternalAssets: false`).
+    Skipped links (logout/checkout/external/form actions/...) are
+    recorded as pages with status `skipped` and a `skipReason`.
+    Manifests use schemaVersion "1.0". Visual intelligence
+    (Milestone 2) reports design tokens, layout regions, inferred
+    component patterns and responsive changes, each with confidence
+    + evidence; semantic color names require supporting evidence (a
+    CTA color is "accent", not "primary", without a
+    --primary/--brand variable or equivalent proof), and components
+    are explicitly inferred visual patterns, never source
+    components. Mode semantics: visual/quick measure desktop+mobile
+    per visited page (quick = 1 page); deep measures desktop per
+    page + mobile on the first page. Export generation is
+    asynchronous: POST returns
+    202/queued, poll GET /v1/exports/{id}, then download.
+servers:
+  - url: http://127.0.0.1:3000
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      security: []
+      summary: Liveness check
+      operationId: getHealth
+      responses:
+        "200":
+          description: Process is up
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service, version]
+                properties:
+                  status: { type: string, enum: [ok] }
+                  service: { type: string }
+                  version: { type: string }
+  /ready:
+    get:
+      security: []
+      summary: Readiness check (database, queue, connected workers)
+      operationId: getReady
+      description: |
+        200 when the database (if configured) and queue answer.
+        `status: degraded` (still 200) means zero workers are
+        connected: jobs can be queued but nothing will process them.
+        `checks.database: not_configured` occurs only in in-memory
+        dev/test setups; the production server always configures it.
+        `/health/ready` is an alias.
+      responses:
+        "200":
+          description: Ready (possibly degraded)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
+        "503":
+          description: Not ready
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
+  /health/ready:
+    get:
+      security: []
+      summary: Readiness check (alias of /ready)
+      operationId: getHealthReady
+      responses:
+        "200":
+          description: Ready (possibly degraded)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
+        "503":
+          description: Not ready
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
+  /v1/extractions:
+    post:
+      summary: Create an extraction job (async, returns 202)
+      operationId: createExtraction
+      description: Requires the `extract:write` scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateExtractionRequest" }
+            example:
+              url: https://example.com/
+              options:
+                {
+                  mode: visual,
+                  maxPages: 5,
+                  maxDepth: 2,
+                  scrollPage: true,
+                  screenshots: true,
+                }
+      responses:
+        "202":
+          description: Job accepted and queued
+          headers:
+            Location:
+              description: Status URL of the created job
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: Missing write scope, foreign project, or target rejected by the SSRF/network policy (TARGET_BLOCKED)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: projectId does not exist for this owner
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503":
+          description: Queue unavailable (job row marked failed, safe to retry)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    get:
+      summary: List extraction jobs owned by the caller
+      operationId: listExtractions
+      description: Requires the `extract:read` scope (write implies read).
+      parameters:
+        - $ref: "#/components/parameters/StatusFilter"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Job page, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Job" }
+                  pagination: { $ref: "#/components/schemas/Pagination" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/extractions/{id}:
+    get:
+      summary: Get job status, progress, warnings and result summary
+      operationId: getExtraction
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: Job
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/extractions/{id}/cancel:
+    post:
+      summary: Request cancellation (idempotent)
+      operationId: cancelExtraction
+      description: |
+        Requires `extract:write`. A queued job becomes `cancelled`
+        immediately; a running job is flagged and the worker finalizes
+        it as `cancelled`. Cancelling a terminal job returns it
+        unchanged with 200. Body may be empty or `{}`.
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Job after the cancel request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/extractions/{id}/pages:
+    get:
+      summary: List pages captured by the job (paginated)
+      operationId: listExtractionPages
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Page list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Page" }
+                  pagination: { $ref: "#/components/schemas/Pagination" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/extractions/{id}/assets:
+    get:
+      summary: List extracted assets (paginated, filterable by type)
+      operationId: listExtractionAssets
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+        - in: query
+          name: type
+          schema:
+            type: string
+            enum:
+              [
+                image,
+                svg,
+                font,
+                stylesheet,
+                script,
+                video,
+                audio,
+                other,
+                screenshot,
+              ]
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Asset page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Asset" }
+                  pagination: { $ref: "#/components/schemas/Pagination" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/extractions/{id}/screenshots:
+    get:
+      summary: Screenshot metadata (paginated)
+      operationId: listExtractionScreenshots
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Screenshot page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Screenshot" }
+                  pagination: { $ref: "#/components/schemas/Pagination" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/extractions/{id}/design:
+    get:
+      summary: Design tokens, layout regions, responsive changes (M2)
+      operationId: getExtractionDesign
+      description: |
+        Paginated tokens (filter by category) plus layout regions,
+        responsive desktop-vs-mobile changes, and the design
+        summary. Every item carries confidence (0-1) and evidence.
+        Requires `extract:read`; cross-owner ids are 404.
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              [
+                color,
+                typography,
+                spacing,
+                radius,
+                shadow,
+                breakpoint,
+                css-variable,
+              ]
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Design analysis
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobId, tokens, pagination, layoutRegions, responsive]
+                properties:
+                  jobId: { type: string, format: uuid }
+                  jobStatus: { type: string }
+                  design:
+                    type: [object, "null"]
+                    description: Design summary (status complete|partial + counts)
+                  tokens:
+                    type: array
+                    items: { $ref: "#/components/schemas/DesignToken" }
+                  pagination: { $ref: "#/components/schemas/Pagination" }
+                  layoutRegions:
+                    type: array
+                    items: { $ref: "#/components/schemas/LayoutRegion" }
+                  layoutRegionsTotal: { type: integer }
+                  responsive:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        pageUrl: { type: string }
+                        changes:
+                          type: array
+                          items: { type: object }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/extractions/{id}/components:
+    get:
+      summary: Inferred component patterns (paginated, M2)
+      operationId: listExtractionComponents
+      description: |
+        Heuristic visual patterns deduplicated with occurrence
+        counts. Always `inferred: true`; never the site's original
+        framework components. Requires `extract:read`.
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [button, card, navbar, hero, form, footer, input, badge]
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Component pattern page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/ComponentPattern" }
+                  pagination: { $ref: "#/components/schemas/Pagination" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/extractions/{id}/export:
+    post:
+      summary: Create an export of a completed job (async, returns 202)
+      operationId: createExport
+      description: |
+        Requires `extract:write`. Returns 202 with a queued export;
+        a worker generates it asynchronously. Poll
+        GET /v1/exports/{id} until completed, then download. `zip`
+        contains the v1.0 layout under web-design-extractor-export/
+        (manifest.json, pages/page-index.json,
+        assets/{images,svg,fonts,stylesheets,media},
+        screenshots/{desktop,mobile}, design-system/*.json);
+        `json` is the manifest alone.
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                format: { type: string, enum: [zip, json], default: zip }
+      responses:
+        "202":
+          description: Export accepted and queued
+          headers:
+            Location:
+              description: Export status URL
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Export" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Job is not completed (EXPORT_NOT_READY)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503":
+          description: Export queue unavailable (QUEUE_UNAVAILABLE; export row marked failed)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /v1/exports/{id}:
+    get:
+      summary: Get export status
+      operationId: getExport
+      parameters:
+        - $ref: "#/components/parameters/ExportId"
+      responses:
+        "200":
+          description: Export
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Export" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/exports/{id}/download:
+    get:
+      summary: Download a completed export (attachment, owner-scoped)
+      operationId: downloadExport
+      description: |
+        Always served as `Content-Disposition: attachment` with
+        `X-Content-Type-Options: nosniff` and
+        `Cache-Control: private, no-store` — including JSON exports
+        and ZIPs containing SVG/active content.
+      parameters:
+        - $ref: "#/components/parameters/ExportId"
+      responses:
+        "200":
+          description: Export file
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+            application/json:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Export not completed (EXPORT_NOT_READY)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: Export expired (EXPORT_EXPIRED) or file unavailable (EXPORT_UNAVAILABLE)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: API key (`wde_<prefix>_<secret>`), scopes extract:read / extract:write
+  parameters:
+    JobId:
+      in: path
+      name: id
+      required: true
+      description: Extraction job id (malformed UUIDs are 400, unknown/cross-owner ids are 404)
+      schema: { type: string, format: uuid }
+    ExportId:
+      in: path
+      name: id
+      required: true
+      description: Export id (malformed UUIDs are 400, unknown/cross-owner ids are 404)
+      schema: { type: string, format: uuid }
+    Limit:
+      in: query
+      name: limit
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+    Offset:
+      in: query
+      name: offset
+      schema: { type: integer, minimum: 0, default: 0 }
+    StatusFilter:
+      in: query
+      name: status
+      schema:
+        type: string
+        enum: [queued, running, completed, failed, cancelled]
+  responses:
+    BadRequest:
+      description: Validation failed (INVALID_REQUEST)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Missing, malformed, revoked or expired API key (UNAUTHORIZED)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: API key lacks the required scope (FORBIDDEN)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Not found, or owned by someone else (NOT_FOUND)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    PayloadTooLarge:
+      description: Request body over 64 KiB (PAYLOAD_TOO_LARGE)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    RateLimited:
+      description: Per owner+IP rate limit exceeded (RATE_LIMITED)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code: { type: string, example: NOT_FOUND }
+            message: { type: string }
+            requestId:
+              {
+                type: string,
+                example: req_00000000-0000-4000-8000-000000000000,
+              }
+    Pagination:
+      type: object
+      required: [limit, offset, total]
+      properties:
+        limit: { type: integer }
+        offset: { type: integer }
+        total: { type: integer }
+    Readiness:
+      type: object
+      required: [status, service, version, checks]
+      properties:
+        status: { type: string, enum: [ready, degraded, not_ready] }
+        service: { type: string }
+        version: { type: string }
+        checks:
+          type: object
+          required: [database, queue, workers]
+          properties:
+            database: { type: string, enum: [ok, error, not_configured] }
+            queue: { type: string, enum: [ok, error] }
+            workers:
+              type: [integer, "null"]
+              description: Connected BullMQ workers; null when the queue backend cannot report it
+    CreateExtractionRequest:
+      type: object
+      additionalProperties: false
+      required: [url]
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          description: http(s) URL without embedded credentials; private/reserved targets are rejected by the SSRF policy
+        projectId:
+          type: string
+          format: uuid
+          description: Optional project grouping; must belong to the key owner and match a project-scoped key
+        options:
+          type: object
+          additionalProperties: false
+          properties:
+            mode:
+              type: string
+              enum: [quick, deep, visual]
+              default: visual
+              description: "quick = exactly 1 page; deep = crawl, desktop screenshot per page + mobile first page; visual = crawl, desktop+mobile per page"
+            maxPages:
+              type: integer
+              minimum: 1
+              maximum: 20
+              default: 5
+              description: Crawl page cap for deep/visual (capped by MAX_JOB_PAGES)
+            maxDepth:
+              type: integer
+              minimum: 0
+              maximum: 2
+              default: 2
+              description: Crawl link depth cap (capped by MAX_CRAWL_DEPTH)
+            scrollPage:
+              type: boolean
+              default: true
+              description: Honored — gradual auto-scroll for lazy-loaded assets
+            screenshots:
+              type: boolean
+              default: true
+              description: Per-page screenshots (see mode semantics)
+            includeExternalAssets:
+              type: boolean
+              default: true
+              description: Capture assets hosted on other origins (CDN)
+            crawlExternal:
+              type: boolean
+              default: false
+              description: Opt-in — also follow crawl links to other origins
+    Job:
+      type: object
+      required: [id, status, targetUrl, links]
+      properties:
+        id: { type: string, format: uuid }
+        status:
+          {
+            type: string,
+            enum: [queued, running, completed, failed, cancelled],
+          }
+        targetUrl: { type: string }
+        normalizedOrigin: { type: string }
+        projectId: { type: [string, "null"], format: uuid }
+        options: { type: object }
+        progress:
+          type: object
+          properties:
+            stage: { type: string }
+            percent: { type: number }
+        warnings:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string }
+              message: { type: string }
+              sourceUrl: { type: string }
+        result:
+          type: [object, "null"]
+          properties:
+            finalUrl: { type: [string, "null"] }
+            title: { type: [string, "null"] }
+            summary: { type: [object, "null"] }
+            design:
+              type: [object, "null"]
+              description: Visual-intelligence summary (status + counts)
+        error:
+          type: [object, "null"]
+          properties:
+            code: { type: string }
+            message: { type: string }
+        attemptCount: { type: integer }
+        cancelRequestedAt: { type: [string, "null"], format: date-time }
+        startedAt: { type: [string, "null"], format: date-time }
+        completedAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        links:
+          type: object
+          properties:
+            self: { type: string }
+            pages: { type: string }
+            assets: { type: string }
+            screenshots: { type: string }
+            design: { type: string }
+            components: { type: string }
+    Page:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        jobId: { type: string, format: uuid }
+        url: { type: string }
+        title: { type: [string, "null"] }
+        status: { type: string, enum: [visited, skipped, failed] }
+        depth: { type: integer }
+        skipReason: { type: [string, "null"] }
+        statusCode: { type: [integer, "null"] }
+        viewport: { type: [object, "null"] }
+        screenshotAssetId: { type: [string, "null"], format: uuid }
+        metadata: { type: object }
+        createdAt: { type: string, format: date-time }
+    Asset:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        jobId: { type: string, format: uuid }
+        pageId: { type: [string, "null"], format: uuid }
+        type:
+          type: string
+          enum:
+            [
+              image,
+              svg,
+              font,
+              stylesheet,
+              script,
+              video,
+              audio,
+              other,
+              screenshot,
+            ]
+        sourceUrl: { type: string }
+        finalUrl: { type: [string, "null"] }
+        mimeType: { type: [string, "null"] }
+        extension: { type: [string, "null"] }
+        byteSize: { type: [integer, "null"] }
+        sha256: { type: [string, "null"] }
+        width: { type: [integer, "null"] }
+        height: { type: [integer, "null"] }
+        altText: { type: [string, "null"] }
+        sourceContext: { type: object }
+        createdAt: { type: string, format: date-time }
+    Screenshot:
+      allOf:
+        - $ref: "#/components/schemas/Asset"
+        - type: object
+          properties:
+            viewport:
+              type: [string, "null"]
+              description: Viewport name, e.g. desktop or mobile
+    DesignEvidence:
+      type: object
+      properties:
+        source:
+          type: string
+          enum:
+            [
+              computed-style,
+              stylesheet,
+              inline-style,
+              dom-geometry,
+              semantic-tag,
+              media-query,
+              viewport-comparison,
+            ]
+        pageUrl: { type: string }
+        selector: { type: string }
+        property: { type: string }
+        viewport: { type: string }
+        detail: { type: object }
+    DesignToken:
+      type: object
+      required: [id, category, name, value, count, confidence, evidence]
+      properties:
+        id: { type: string, format: uuid }
+        jobId: { type: string, format: uuid }
+        category:
+          type: string
+          enum:
+            [
+              color,
+              typography,
+              spacing,
+              radius,
+              shadow,
+              breakpoint,
+              css-variable,
+            ]
+        name:
+          type: string
+          description: Semantic only with evidence (e.g. primary needs a --primary/--brand variable); otherwise a neutral cluster name
+        value: { type: string }
+        count: { type: integer }
+        confidence: { type: [number, "null"], minimum: 0, maximum: 1 }
+        evidence: { $ref: "#/components/schemas/DesignEvidence" }
+        variants:
+          type: array
+          items: { type: string }
+        metadata: { type: object }
+        createdAt: { type: string, format: date-time }
+    ComponentPattern:
+      type: object
+      required: [id, type, inferred, label, count, confidence, evidence]
+      properties:
+        id: { type: string, format: uuid }
+        jobId: { type: string, format: uuid }
+        pageId: { type: [string, "null"], format: uuid }
+        type:
+          type: string
+          enum: [button, card, navbar, hero, form, footer, input, badge]
+        name: { type: [string, "null"] }
+        inferred: { type: boolean, enum: [true] }
+        label: { type: string, enum: ["inferred visual pattern"] }
+        count: { type: integer }
+        selector: { type: [string, "null"] }
+        viewport: { type: [string, "null"] }
+        boundingBox: { type: [object, "null"] }
+        computedStyles: { type: object }
+        examples:
+          type: array
+          items: { type: object }
+        confidence: { type: [number, "null"], minimum: 0, maximum: 1 }
+        evidence: { $ref: "#/components/schemas/DesignEvidence" }
+        createdAt: { type: string, format: date-time }
+    LayoutRegion:
+      type: object
+      required: [id, type, pageUrl, viewport, selector, confidence, evidence]
+      properties:
+        id: { type: string, format: uuid }
+        jobId: { type: string, format: uuid }
+        pageId: { type: [string, "null"], format: uuid }
+        pageUrl: { type: string }
+        type:
+          type: string
+          enum:
+            [
+              header,
+              navigation,
+              hero,
+              main,
+              grid,
+              list,
+              cards,
+              form,
+              cta,
+              footer,
+              dialog,
+            ]
+        viewport: { type: string }
+        selector: { type: string }
+        boundingBox: { type: object }
+        layout: { type: object }
+        confidence: { type: [number, "null"], minimum: 0, maximum: 1 }
+        evidence: { $ref: "#/components/schemas/DesignEvidence" }
+        createdAt: { type: string, format: date-time }
+    Export:
+      type: object
+      required: [id, jobId, format, status, links]
+      properties:
+        id: { type: string, format: uuid }
+        jobId: { type: string, format: uuid }
+        format: { type: string, enum: [zip, json] }
+        status:
+          {
+            type: string,
+            enum: [queued, running, completed, failed, cancelled],
+          }
+        byteSize: { type: [integer, "null"] }
+        sha256: { type: [string, "null"] }
+        error:
+          type: [object, "null"]
+          properties:
+            code: { type: string }
+            message: { type: string }
+        expiresAt: { type: [string, "null"], format: date-time }
+        completedAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        links:
+          type: object
+          properties:
+            self: { type: string }
+            download: { type: string }

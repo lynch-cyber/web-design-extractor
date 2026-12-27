@@ -1,0 +1,51 @@
+{
+  "name": "web-design-extractor",
+  "version": "0.7.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "tsx watch src/api/server.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/api/server.js",
+    "worker": "tsx src/worker.ts",
+    "start:worker": "node dist/worker.js",
+    "migrate": "tsx src/db/migrate-cli.ts",
+    "migrate:prod": "node dist/db/migrate-cli.js",
+    "create-api-key": "tsx src/admin/create-api-key.ts",
+    "create-api-key:prod": "node dist/admin/create-api-key.js",
+    "extract": "tsx src/cli.ts",
+    "smoke": "tsx scripts/smoke-e2e.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.0.0",
+    "@fastify/helmet": "^13.0.0",
+    "@fastify/rate-limit": "^10.0.0",
+    "@modelcontextprotocol/server": "^2.0.0",
+    "bullmq": "^5.0.0",
+    "fastify": "^5.0.0",
+    "ioredis": "^5.0.0",
+    "pg": "^8.0.0",
+    "playwright": "1.66.1",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.0.0",
+    "embedded-postgres": "^19.0.0-beta.20",
+    "prettier": "^3.10.3",
+    "redis-memory-server": "^0.18.2",
+    "tsx": "^4.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.0.0"
+  },
+  "bin": {
+    "wde": "dist/cli.js"
+  }
+}

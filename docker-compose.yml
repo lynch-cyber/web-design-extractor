@@ -1,0 +1,239 @@
+# Web Design Extractor — Docker Compose stack (Tahap D).
+#
+# Services: postgres + redis (data plane), migrate (one-shot explicit
+# migrations), api, worker. Migrations are NEVER run implicitly at
+# API/worker startup: the `migrate` service must complete successfully
+# before api/worker start (depends_on: service_completed_successfully).
+#
+# Setup:  cp .env.example .env   # then set a real POSTGRES_PASSWORD
+#         docker compose up --build
+#         docker compose run --rm api node dist/admin/create-api-key.js --owner alice
+#
+# STATUS: authored + statically validated (YAML parse, env/port/
+# healthcheck consistency) on a machine WITHOUT Docker. `docker build`
+# / `docker compose up` have not been run locally yet; CI builds the
+# image. Treat first real run as a smoke test — especially Chromium
+# sandbox behaviour under cap_drop: ALL + no-new-privileges (see
+# docs/SECURITY.md). Do not "fix" sandbox failures by silently adding
+# --no-sandbox to the code.
+#
+# Network layout:
+#   data   (internal, no internet): postgres, redis, migrate, api, worker
+#   edge   (bridge): api only — exists so the loopback-published port works
+#   egress (bridge): worker only — the worker MUST reach the public
+#           internet to extract sites, and also needs DB+Redis, so it
+#           sits on both `data` and `egress`. That means a fully
+#           compromised worker/browser could try to reach postgres/redis
+#           on `data`; the application SSRF guard (default-deny,
+#           per-request revalidation) is the first line, but production
+#           deployments still need infrastructure egress controls
+#           (firewall/proxy blocking non-public destinations) — compose
+#           alone cannot provide them. See docs/SECURITY.md.
+
+# App environment, interpolated from .env (compose reads .env for
+# substitution). Deliberately NOT `env_file: .env`: that would inject
+# POSTGRES_PASSWORD into the worker container, which runs a browser
+# against untrusted sites and has no business holding it. Only the
+# variables src/config.ts understands are passed, with the same
+# defaults; DATABASE_URL/REDIS_URL/HOST/STORAGE_ROOT are pinned to the
+# compose topology regardless of .env values.
+x-app-env: &app-env
+  NODE_ENV: production
+  # Inside the container the API binds all interfaces; exposure is
+  # controlled by the loopback-only published port below.
+  HOST: 0.0.0.0
+  PORT: "3000"
+  DATABASE_URL: postgres://${POSTGRES_USER:-wde}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-wde}
+  REDIS_URL: redis://redis:6379
+  STORAGE_ROOT: /app/storage
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:3000}
+  QUEUE_NAME: ${QUEUE_NAME:-extraction}
+  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+  WORKER_HEARTBEAT_FILE: /tmp/wde-worker-heartbeat
+  JOB_TIMEOUT_SECONDS: ${JOB_TIMEOUT_SECONDS:-900}
+  JOB_MAX_ATTEMPTS: ${JOB_MAX_ATTEMPTS:-3}
+  JOB_RETRY_BACKOFF_MS: ${JOB_RETRY_BACKOFF_MS:-5000}
+  CANCEL_POLL_INTERVAL_MS: ${CANCEL_POLL_INTERVAL_MS:-1000}
+  MAX_JOB_PAGES: ${MAX_JOB_PAGES:-20}
+  MAX_CRAWL_DEPTH: ${MAX_CRAWL_DEPTH:-2}
+  MAX_ASSET_BYTES: ${MAX_ASSET_BYTES:-25000000}
+  MAX_TOTAL_BYTES: ${MAX_TOTAL_BYTES:-200000000}
+  MAX_ASSETS: ${MAX_ASSETS:-500}
+  RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-120}
+  RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+  EXPORT_TTL_HOURS: ${EXPORT_TTL_HOURS:-24}
+  # DANGER: leave empty except for local fixture testing (see
+  # .env.example). Passing it through here is explicit, never default.
+  ALLOW_PRIVATE_TARGETS: ${ALLOW_PRIVATE_TARGETS:-}
+
+x-app-hardening: &app-hardening
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  read_only: true
+  tmpfs:
+    - /tmp:size=512m,mode=1777
+  pids_limit: 512
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-wde}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-wde}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER:-wde} -d $${POSTGRES_DB:-wde}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    networks:
+      - data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
+  # One-shot: apply pending SQL migrations, then exit. Re-running is a
+  # no-op (schema_migrations bookkeeping + advisory lock).
+  migrate:
+    build: .
+    image: web-design-extractor:0.7.0
+    command: ["node", "dist/db/migrate-cli.js"]
+    environment: *app-env
+    networks:
+      - data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: .
+    image: web-design-extractor:0.7.0
+    command: ["node", "dist/api/server.js"]
+    environment: *app-env
+    # Loopback only by default. Put a TLS reverse proxy in front
+    # before exposing beyond this host.
+    ports:
+      - "127.0.0.1:${API_PORT:-3000}:3000"
+    volumes:
+      - storage:/app/storage
+    networks:
+      - data
+      - edge
+    <<: *app-hardening
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    build: .
+    image: web-design-extractor:0.7.0
+    command: ["node", "dist/worker.js"]
+    environment: *app-env
+    volumes:
+      - storage:/app/storage
+    networks:
+      - data
+      - egress
+    # Chromium needs a decent /dev/shm; without this it can crash on
+    # large pages. This is shared memory, not a host mount.
+    shm_size: 1gb
+    <<: *app-hardening
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+    healthcheck:
+      # Process liveness only: the worker touches this file every 15s.
+      # It does not prove queue progress — check API /ready (worker
+      # count) and job status for that.
+      test:
+        - CMD
+        - node
+        - -e
+        - "const fs=require('fs');try{process.exit(Date.now()-fs.statSync(process.env.WORKER_HEARTBEAT_FILE||'/tmp/wde-worker-heartbeat').mtimeMs<60000?0:1)}catch{process.exit(1)}"
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  redisdata:
+  # Shared job output (worker writes, API reads exports). Named volumes
+  # have no built-in quota — enforce disk quotas at the host/filesystem
+  # level and monitor growth; per-job byte caps are in .env
+  # (MAX_TOTAL_BYTES etc.).
+  storage:
+
+networks:
+  data:
+    internal: true
+  edge:
+  egress:

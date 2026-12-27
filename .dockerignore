@@ -1,0 +1,21 @@
+# Build context exclusions (Tahap D). The runtime image copies only
+# package.json/package-lock.json, dist/ (from the build stage) and
+# db/migrations — everything below must never enter the context,
+# above all secrets and local job output.
+node_modules
+dist
+output
+storage
+data
+coverage
+.env
+.env.*
+!.env.example
+.git
+.github
+*.log
+.DS_Store
+# Test/tool caches
+node_modules/.cache
+.cache
+.vitest

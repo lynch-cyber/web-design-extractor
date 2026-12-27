@@ -1,0 +1,7 @@
+node_modules
+dist
+output
+storage
+coverage
+docs/CODING-AGENT-BRIEF.md
+package-lock.json
