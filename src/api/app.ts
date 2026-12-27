@@ -45,6 +45,12 @@ import {
   principalToAuthInfo,
 } from "../mcp/server.js";
 import { VERSION } from "../version.js";
+import {
+  authenticateAccessToken,
+  isOAuthAccessToken,
+  publicBaseUrl,
+} from "../auth/oauth.js";
+import { registerOAuthRoutes } from "./oauth.js";
 
 /**
  * REST API (Tahap B): async extraction jobs + API-key auth.
@@ -165,6 +171,26 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
     trustProxy: false,
   });
 
+  // OAuth endpoints and the verification form post
+  // application/x-www-form-urlencoded (RFC 8628/7009); Fastify v5
+  // does not parse it by default. Values stay strings; repeated
+  // keys keep the last value.
+  app.addContentTypeParser(
+    "application/x-www-form-urlencoded",
+    { parseAs: "string", bodyLimit: 64 * 1024 },
+    (_req, body, done) => {
+      try {
+        const parsed: Record<string, string> = {};
+        for (const [key, value] of new URLSearchParams(body as string)) {
+          parsed[key] = value;
+        }
+        done(null, parsed);
+      } catch (error) {
+        done(error as Error, undefined);
+      }
+    },
+  );
+
   await app.register(helmet, {
     // API responses are JSON or attachments; a strict CSP is free.
     contentSecurityPolicy: {
@@ -240,7 +266,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
   /* ------------------------------- auth ------------------------------- */
 
   const lastTouch = new Map<string, number>();
-  app.addHook("onRequest", async (req) => {
+  app.addHook("onRequest", async (req, reply) => {
     const pathname = req.url.split("?")[0] ?? "";
     if (
       !pathname.startsWith("/v1/") &&
@@ -250,18 +276,38 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
       return;
     const header = req.headers.authorization;
     const match = header ? /^Bearer\s+(.+)$/i.exec(header.trim()) : null;
-    const principal = match
-      ? await authenticateApiKey(repo, (match[1] as string).trim())
+    const presented = match ? (match[1] as string).trim() : null;
+    // Either credential resolves to the same principal shape: the
+    // long-lived API key, or a short-lived OAuth access token from
+    // the device-grant login (src/auth/oauth.ts).
+    const principal = presented
+      ? isOAuthAccessToken(presented)
+        ? await authenticateAccessToken(repo, config, presented)
+        : await authenticateApiKey(repo, presented)
       : null;
     if (!principal) {
-      throw new ApiError(401, "UNAUTHORIZED", "A valid API key is required.");
+      // RFC 9728 challenge so MCP clients can discover the
+      // authorization server (device grant) from the 401.
+      reply.header(
+        "www-authenticate",
+        `Bearer resource_metadata="${publicBaseUrl(config)}/.well-known/oauth-protected-resource"`,
+      );
+      throw new ApiError(
+        401,
+        "UNAUTHORIZED",
+        "A valid API key or OAuth access token is required.",
+      );
     }
     req.principal = principal;
     // Throttled last_used_at bookkeeping; never blocks the request.
     const now = Date.now();
     if (now - (lastTouch.get(principal.apiKeyId) ?? 0) > 60_000) {
       lastTouch.set(principal.apiKeyId, now);
-      void repo.touchApiKey(principal.apiKeyId).catch(() => undefined);
+      const touch =
+        principal.authMethod === "oauth"
+          ? repo.touchOAuthToken(principal.apiKeyId, new Date(now))
+          : repo.touchApiKey(principal.apiKeyId);
+      void touch.catch(() => undefined);
     }
   });
 
@@ -270,7 +316,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
       throw new ApiError(
         403,
         "FORBIDDEN",
-        `This API key lacks the ${scope} scope.`,
+        `This credential lacks the ${scope} scope.`,
       );
     }
   };
@@ -674,6 +720,10 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
       .header("cache-control", "private, no-store")
       .send(createReadStream(absolute));
   });
+
+  /* --------------------- OAuth device grant (v1.0.0) --------------------- */
+
+  registerOAuthRoutes(app, { config, repo });
 
   /* --------------------------- MCP (Milestone 4) --------------------------- */
 
