@@ -14,8 +14,10 @@ component patterns / responsive comparison, all with confidence +
 evidence), PostgreSQL persistence, BullMQ async jobs, REST API with
 API-key auth, manifest schemaVersion "1.0" + structured ZIP exports
 are implemented and integration-tested. The Docker image/compose
-stack is authored and statically validated but has not been run on
-a Docker host yet (the dev machine has none; CI builds the image).
+stack is verified in CI (2026-12-27): image build, `compose up`
+with migrate/api/worker, health/readiness, API-key creation,
+default-deny SSRF rejection, and a real extraction through the
+containerised worker/Chromium under the compose hardening.
 MCP is not implemented yet — see
 [`docs/IMPLEMENTATION-STATUS.md`](docs/IMPLEMENTATION-STATUS.md) for
 the honest implemented/tested/incomplete/blocked list.
@@ -146,14 +148,14 @@ No PostgreSQL/Redis handy? `npm run build && npm run smoke` runs the
 whole flow end-to-end against embedded PostgreSQL + Valkey and a
 local fixture site, with real API/worker processes.
 
-## Quick start: Docker Compose (not yet verified on a Docker host)
+## Quick start: Docker Compose
 
-> ⚠️ Authored and statically validated (YAML/env/port/healthcheck
-> consistency; CI builds the image), but **not yet run** with
-> `docker compose up` from this project — the development machine has
-> no Docker. Treat your first run as a smoke test, especially
-> Chromium sandbox behaviour under the compose hardening. See
-> [`docs/SECURITY.md`](docs/SECURITY.md).
+> Verified in CI on 2026-12-27 (GitHub Actions): the full stack
+> comes up healthy and completes a real extraction through the
+> containerised worker/Chromium under the compose hardening
+> (`cap_drop: ALL`, `no-new-privileges`, read-only rootfs). See
+> [`docs/SECURITY.md`](docs/SECURITY.md) for the deployment notes
+> and the egress-firewall requirement for production.
 
 ```bash
 cp .env.example .env   # set a real POSTGRES_PASSWORD first
