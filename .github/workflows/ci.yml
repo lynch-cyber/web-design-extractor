@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Format, typecheck, tests, build, smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install (lockfile-exact)
+        run: npm ci
+      - name: Cache Playwright browsers + Valkey test binary
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            node_modules/.cache
+          key: ${{ runner.os }}-wde-${{ hashFiles('package-lock.json') }}
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Format check
+        run: npm run format:check
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Tests (unit + integration, embedded Postgres/Valkey)
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: End-to-end smoke (real API + worker processes)
+        run: npm run smoke
+
+  docker:
+    name: Docker build + compose smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # CI-only throwaway; compose interpolation prefers shell env
+      # over the .env file copied from the example.
+      POSTGRES_PASSWORD: ci-only-throwaway-password
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare .env from example
+        run: cp .env.example .env
+      - name: Validate compose file (interpolation + schema)
+        run: docker compose config --quiet
+      - name: Build image
+        run: docker build -t web-design-extractor:ci .
+      - name: Image runs as non-root and contains only runtime files
+        run: |
+          docker run --rm --entrypoint id web-design-extractor:ci
+          test "$(docker run --rm --entrypoint id web-design-extractor:ci -u)" != "0"
+          docker run --rm --entrypoint sh web-design-extractor:ci -c \
+            'test -f dist/api/server.js && test -f dist/worker.js && \
+             test -f db/migrations/0001_initial_schema.sql && \
+             test ! -e src && test ! -e test && test ! -e .env'
+      - name: Compose up (migrate -> api + worker)
+        run: docker compose up -d --build
+      - name: Wait for API health + readiness (worker connected)
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fs http://127.0.0.1:3000/health >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fs http://127.0.0.1:3000/health
+          echo
+          for i in $(seq 1 60); do
+            body=$(curl -fs http://127.0.0.1:3000/ready || true)
+            echo "$body"
+            if echo "$body" | grep -q '"status":"ready"'; then exit 0; fi
+            sleep 2
+          done
+          echo "API never became ready" >&2
+          exit 1
+      - name: Create API key + default-deny + real extraction
+        run: |
+          key=$(docker compose run --rm api \
+            node dist/admin/create-api-key.js --owner ci \
+            | grep -E '^wde_' | tail -1)
+          test -n "$key"
+          echo "::add-mask::$key"
+          # Default-deny: private target must be rejected with 403.
+          code=$(curl -s -o /tmp/deny.json -w '%{http_code}' \
+            -X POST http://127.0.0.1:3000/v1/extractions \
+            -H "Authorization: Bearer $key" \
+            -H 'content-type: application/json' \
+            -d '{"url":"http://127.0.0.1:9/admin"}')
+          cat /tmp/deny.json; echo
+          test "$code" = "403"
+          # Real extraction through the containerised worker/Chromium.
+          job=$(curl -fs -X POST http://127.0.0.1:3000/v1/extractions \
+            -H "Authorization: Bearer $key" \
+            -H 'content-type: application/json' \
+            -d '{"url":"https://example.com","options":{"mode":"quick"}}' \
+            | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).id))')
+          test -n "$job"
+          for i in $(seq 1 90); do
+            status=$(curl -fs "http://127.0.0.1:3000/v1/extractions/$job" \
+              -H "Authorization: Bearer $key" \
+              | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).status))')
+            echo "job status: $status"
+            if [ "$status" = "completed" ]; then exit 0; fi
+            if [ "$status" = "failed" ] || [ "$status" = "cancelled" ]; then exit 1; fi
+            sleep 2
+          done
+          echo "extraction did not complete in time" >&2
+          exit 1
+      - name: Compose logs on failure
+        if: failure()
+        run: docker compose ps -a && docker compose logs --tail=200
+      - name: Compose down
+        if: always()
+        run: docker compose down -v
