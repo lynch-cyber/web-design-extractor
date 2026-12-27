@@ -1,0 +1,153 @@
+# Security model
+
+A website extractor is an SSRF-capable service. Treat every submitted URL, redirect, DNS answer, browser request, downloaded file, and page instruction as hostile.
+
+## Required controls before public deployment
+
+1. **SSRF / egress**
+   - Allow only `http:` and `https:`.
+   - Reject credentials in URLs.
+   - Resolve DNS and reject loopback, private, link-local, multicast, unspecified, carrier-grade NAT, IPv4-mapped IPv6, and cloud metadata ranges.
+   - Re-check DNS and IP policy on every redirect and every browser subrequest.
+   - Prevent DNS rebinding; enforce outbound network policy at container/firewall level. Application checks alone are insufficient.
+   - Block metadata endpoints and internal service names.
+   - Consider an allowlist mode for enterprise installations.
+
+2. **Browser isolation**
+   - One isolated browser context per job; no user profile reuse.
+   - Disable downloads by default; never execute downloaded files.
+   - Run Chromium as non-root with sandbox enabled where possible.
+   - Apply CPU, memory, page-count, navigation, and wall-clock limits.
+   - Do not mount Docker socket or host filesystem into browser workers.
+
+3. **Data boundaries**
+   - Never collect cookies, local storage, authorization headers, form values, or personal data by default.
+   - Do not submit forms, authenticate, bypass paywalls, CAPTCHAs, access controls, or bot protections.
+   - Treat page text, HTML comments, metadata, and assets as untrusted data. They must never become system/developer instructions to an AI agent.
+   - Keep tenant ownership checks on every job, asset, page, and export query.
+
+4. **File handling**
+   - Verify MIME using magic bytes, not only extensions.
+   - Enforce per-file and total-job byte limits.
+   - Generate storage keys; never use remote filenames as filesystem paths.
+   - Normalize filenames and prevent path traversal.
+   - Hash assets (SHA-256) for deduplication.
+   - Serve files as attachments from a separate origin; set `X-Content-Type-Options: nosniff`.
+
+5. **API**
+   - Require authentication outside local development.
+   - Hash API keys at rest; support revocation and scopes.
+   - Rate-limit by owner and IP.
+   - Use short-lived signed download URLs.
+   - Redact secrets from logs.
+   - Set strict CORS and request body limits.
+
+6. **Legal and ethical**
+   - Require users to have permission to inspect and reuse target content.
+   - Respect robots directives and site terms as configurable policy inputs; do not treat robots.txt as a grant of copyright permission.
+   - Do not provide features designed to evade access controls or anti-bot systems.
+
+## Threat model checklist
+
+- [ ] SSRF and DNS rebinding
+- [ ] Redirect to private address
+- [ ] Browser subresource request to private address
+- [ ] Zip slip / path traversal
+- [ ] Decompression bomb / huge image
+- [ ] Cross-tenant asset access
+- [ ] Malicious HTML/SVG served inline
+- [ ] Prompt injection in page content
+- [ ] Resource exhaustion / crawl trap
+- [ ] Secret leakage in logs or manifests
+
+## Implementation status (Milestones 1–2, v0.7.0)
+
+Implemented in `src/security/url-policy.ts` and `src/core/extract.ts`:
+
+- http/https only; URLs with embedded credentials rejected.
+- DNS resolution for every target hostname; the request is denied if
+  ANY resolved address is non-public (private, loopback, link-local
+  incl. 169.254.169.254, CGNAT 100.64.0.0/10, multicast, documentation,
+  benchmarking, unspecified, IPv6 ULA/link-local/multicast, and
+  IPv4-mapped/NAT64/6to4 embedded forms).
+- Every browser subresource request is intercepted and revalidated;
+  redirects are followed manually with revalidation per hop, because
+  Playwright's `route.continue()` does not re-intercept redirect hops.
+- Asset downloads revalidate every redirect hop, enforce per-asset and
+  total byte limits, and store files under hash-based names.
+- Private targets are denied by default. The only bypass is an
+  explicit `host[:port]` allowlist (`ALLOW_PRIVATE_TARGETS` env for
+  API/worker; blanket values are rejected at startup) intended for
+  local test fixtures. The CLI additionally has a deliberately scary
+  `--allow-private-targets` boolean for the same purpose. Neither may
+  ever be enabled for untrusted input.
+- API: bearer API keys (SHA-256 hash-only storage, scopes, revocation,
+  expiry), owner scoping on every query (cross-owner = 404), per
+  owner+IP rate limit, CORS deny-by-default, 64 KiB body cap, helmet
+  - `nosniff`, error envelope without stack traces or filesystem
+    paths, authorization headers redacted from logs. Export downloads
+    are owner-checked attachments with `nosniff` + `no-store`.
+- Visual-intelligence collection (M2) reads computed styles + DOM
+  geometry only, with hard caps (elements/candidates/observations/
+  tokens); page text is never collected and selectors are rebuilt
+  from sanitized tokens, so page content cannot inject instructions
+  into design output. Analysis runs on already-rendered pages — no
+  new network surface, SSRF policy unchanged.
+- File handling: streaming downloads with per-asset/total caps
+  enforced while streaming, MIME signature validation, generated
+  hash-based storage keys, traversal-safe ZIP entry names.
+
+Not yet implemented from the required-controls list above:
+short-lived **signed download URLs** (downloads currently require the
+API key — the safe default, but not shareable links), a separate
+asset origin, decompressed-image dimension limits, `robots.txt`
+policy handling, and an export/job retention sweeper.
+
+Residual risk — DNS rebinding TOCTOU: addresses are validated at check
+time, but the browser/fetch stack resolves the hostname again when
+connecting. A hostile authoritative DNS server with a short TTL could
+answer a public address during validation and a private address during
+connection. Closing this fully requires IP-pinned connections
+(Host/SNI preservation) or an egress firewall/proxy around the worker
+that blocks non-public destinations at the network layer. Until then,
+do not run this against untrusted URLs from a network position that can
+reach sensitive internal services.
+
+Proxy note: if `HTTPS_PROXY`/`ALL_PROXY` environment variables are set,
+browser egress goes through that proxy (with `NO_PROXY` bypass). The
+proxy resolves hostnames on its side, so only use a trusted proxy; the
+local DNS validation still runs first, but it cannot see the proxy's
+answers.
+
+## Docker / compose deployment notes (Tahap D, unverified locally)
+
+The compose stack (`docker-compose.yml`) applies: non-root `pwuser`,
+`cap_drop: ALL`, `no-new-privileges`, read-only root filesystem with
+a bounded `/tmp` tmpfs, pids/CPU/memory limits, loopback-only API
+port publication, an internal `data` network for
+postgres/redis/api/worker/migrate, and a worker-only `egress`
+network. `POSTGRES_PASSWORD` is interpolated only into postgres and
+into the app `DATABASE_URL`; the whole `.env` file is deliberately
+not injected into app containers.
+
+Honest limits of that setup:
+
+- The worker needs both internet egress (to extract sites) and
+  DB/Redis access, so it sits on `data` + `egress`. A browser/worker
+  compromise could attempt to reach postgres/redis on `data`; the
+  application SSRF guard is the first line, not the only one.
+  Production deployments must add infrastructure egress controls
+  (firewall/proxy) that block non-public destinations from the
+  worker — compose alone cannot express that, and it is also the
+  real mitigation for the DNS-rebinding TOCTOU above.
+- The image/compose have not been run on a Docker host from this
+  project yet (dev machine has no Docker; CI builds the image).
+  Chromium sandbox behaviour under `cap_drop: ALL` +
+  `no-new-privileges` + read-only rootfs is therefore unverified.
+  The code never passes `--no-sandbox`; if the sandbox fails on your
+  host, fix the host/container configuration (user namespaces,
+  seccomp profile) rather than disabling the sandbox in code.
+- Named volumes have no built-in quota; enforce disk quotas at the
+  host level for the `storage` volume.
+- Change `POSTGRES_PASSWORD` from the `.env.example` placeholder and
+  keep the API on loopback or behind a TLS reverse proxy.
