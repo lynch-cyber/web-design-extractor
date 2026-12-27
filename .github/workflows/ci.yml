@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6 # v6+ required: repo uses SHA-256 object IDs, v4 checkout cannot fetch them
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -49,7 +49,7 @@ jobs:
       # over the .env file copied from the example.
       POSTGRES_PASSWORD: ci-only-throwaway-password
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6 # v6+ required: repo uses SHA-256 object IDs, v4 checkout cannot fetch them
       - name: Prepare .env from example
         run: cp .env.example .env
       - name: Validate compose file (interpolation + schema)
