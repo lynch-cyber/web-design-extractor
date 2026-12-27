@@ -5,7 +5,8 @@ Honest status per milestone (brief §14): **implemented**, **tested**,
 [`CODING-AGENT-BRIEF.md`](CODING-AGENT-BRIEF.md); detailed per-stage
 notes are in [`IMPLEMENTATION-NOTES.md`](IMPLEMENTATION-NOTES.md).
 
-Current version: **0.9.0** — Milestones 1–5 (brief scope) complete;
+Current version: **1.0.0** — Milestones 1–5 (brief scope) complete,
+plus OAuth device grant for coding-agent CLIs (v1.0.0);
 Docker runtime verified in CI (2026-12-27).
 
 ## Milestone 1 — Reliable extraction engine

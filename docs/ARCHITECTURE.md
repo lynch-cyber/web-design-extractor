@@ -1,6 +1,6 @@
 # Architecture and module boundaries
 
-Status: Milestones 1–5 implemented (v0.9.0). Anything below marked
+Status: Milestones 1–5 + OAuth device grant implemented (v1.0.0). Anything below marked
 _(planned)_ does not exist yet. See
 [`IMPLEMENTATION-STATUS.md`](IMPLEMENTATION-STATUS.md).
 

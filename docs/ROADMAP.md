@@ -66,6 +66,21 @@ status lives in [`IMPLEMENTATION-STATUS.md`](IMPLEMENTATION-STATUS.md).
       ChatGPT (web limitation documented), generic MCP clients,
       skill installation (see [`CLIENT-SETUP.md`](CLIENT-SETUP.md))
 
+## OAuth device grant for coding-agent CLIs (v1.0.0)
+
+- [x] RFC 8628 device authorization grant: device_authorization /
+      verification page / token / revocation endpoints, discovery
+      metadata (RFC 8414/9728), `WWW-Authenticate` challenge
+- [x] Pre-registered client allowlist (no dynamic registration);
+      approval with the owner's API key, scopes capped by that key
+- [x] Opaque hashed tokens: short-lived audience-bound access
+      tokens, rotating refresh tokens with family revocation on
+      reuse; REST + MCP accept API key or OAuth token
+- [x] `wde login` / `wde logout` CLI helper for CLIs without native
+      device-grant support
+- [ ] Authorization-code + PKCE flow (browser clients / ChatGPT
+      web) — deliberately out of scope for this release
+
 ## Production hardening (cross-cutting)
 
 - [ ] Infrastructure egress firewall/proxy for the worker

@@ -60,7 +60,7 @@ A website extractor is an SSRF-capable service. Treat every submitted URL, redir
 - [ ] Resource exhaustion / crawl trap
 - [ ] Secret leakage in logs or manifests
 
-## Implementation status (Milestones 1–5, v0.9.0)
+## Implementation status (Milestones 1–5 + OAuth device grant, v1.0.0)
 
 Implemented in `src/security/url-policy.ts` and `src/core/extract.ts`:
 
@@ -96,8 +96,25 @@ Implemented in `src/security/url-policy.ts` and `src/core/extract.ts`:
   found), and `extract_website` uses the identical SSRF validation
   - queue path as `POST /v1/extractions`. Tool results never inline
     asset/screenshot bytes and label website-derived fields as
-    untrusted data. No OAuth 2.1 yet — bearer keys are the model;
-    keep `/mcp` on loopback or behind TLS.
+    untrusted data. Keep `/mcp` on loopback or behind TLS.
+- OAuth device grant (v1.0.0, RFC 8628) for coding-agent CLIs:
+  pre-registered client allowlist (no dynamic registration, no
+  client secrets), device/user codes and tokens stored only as
+  SHA-256 hashes, single-decision approval and single-issuance
+  claim as conditional updates, approval requires the owner's API
+  key and granted scopes are capped by that key, polling interval
+  enforced (`slow_down`), rate limits on device authorization /
+  approval / token / revocation, generic errors that do not reveal
+  code state, verification page is self-contained with escaped
+  reflection, strict CSP and no GET-based approval. Access tokens
+  are short-lived and audience-bound to `<WDE_PUBLIC_URL>/mcp`;
+  refresh tokens rotate and reuse revokes the family. Threat
+  notes: anyone who can start a device flow can display a user
+  code, so approval is the security boundary — only approve codes
+  you started, and check the client + scopes on the review page
+  (device-flow phishing). The approving API key remains the root
+  credential; protect it accordingly. There is deliberately no
+  authorization-code/PKCE flow.
 - Visual-intelligence collection (M2) reads computed styles + DOM
   geometry only, with hard caps (elements/candidates/observations/
   tokens); page text is never collected and selectors are rebuilt

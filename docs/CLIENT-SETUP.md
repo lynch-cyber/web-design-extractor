@@ -3,7 +3,7 @@
 How coding agents use Web Design Extractor: register the MCP
 server, install the Agent Skills, or fall back to REST.
 
-> Status (v0.9.0): MCP server (Streamable HTTP `/mcp` + stdio
+> Status (v1.0.0): MCP server (Streamable HTTP `/mcp` + stdio
 > `wde-mcp`), three Agent Skills in `skills/`, and the REST API all
 > exist. Config formats below were checked against each client's
 > official documentation on 2026-12-27 (OpenCode added
@@ -12,7 +12,8 @@ server, install the Agent Skills, or fall back to REST.
 > MCP workflow itself is verified end-to-end locally (stdio server
 > process against a fixture site, in `npm run smoke`); it has
 > **not** been tested inside the real ChatGPT / Claude Code /
-> Cursor / OpenCode applications.
+> Cursor / OpenCode applications. The OAuth device
+> flow is verified locally (integration tests + smoke).
 
 ## 0. Prerequisites (all clients)
 
@@ -35,8 +36,11 @@ server, install the Agent Skills, or fall back to REST.
 
 Auth is the same API key everywhere: `extract_website` /
 `export_project` need the `extract:write` scope, getters need
-`extract:read`. There is no OAuth 2.1 yet — this matters for
-ChatGPT on the web (see its section).
+`extract:read`. Since v1.0.0 you can alternatively sign a CLI in
+with the OAuth device grant (section 5) and use the issued access
+token as the Bearer credential; there is still no
+authorization-code/PKCE flow, which matters for ChatGPT on the web
+(see its section).
 
 ## 1. Claude Code
 
@@ -257,7 +261,53 @@ web-design-extractor and recreate its hero section" — the skills
 teach the async extract → poll → design/components → export
 workflow on top of the tools.
 
-## 5. ChatGPT on the web — read this first
+## 5. Device-code login for coding-agent CLIs (OAuth, v1.0.0)
+
+For headless/SSH/remote-terminal work where pasting a long-lived
+API key into config is awkward, WDE implements the OAuth 2.0
+device authorization grant (RFC 8628). Two ways to use it:
+
+**a) `wde login` helper** (works with every CLI, even ones without
+native device-grant support):
+
+```bash
+wde login --server http://127.0.0.1:3000
+# To authorize this CLI, open:
+#   http://127.0.0.1:3000/oauth/device?user_code=XXXX-XXXX
+# and confirm the code: XXXX-XXXX
+```
+
+Open the URL in any browser, enter the code and your API key,
+review the client + scopes, approve. The helper polls, then prints
+the access token and a ready-to-paste `Authorization: Bearer`
+header for OpenCode / Claude Code / Codex / Cursor config.
+`--out <file>` also writes tokens as JSON with `0600` permissions;
+`--scope extract:read` requests a read-only token;
+`--client-id <id>` selects a registered client id.
+`wde logout --token <refresh-token>` revokes the token family.
+
+**b) Native device grant** in clients that support it: discovery
+via `/.well-known/oauth-protected-resource` and
+`/.well-known/oauth-authorization-server` (advertises
+`device_authorization_endpoint`, `token_endpoint`,
+`revocation_endpoint`). Client ids are a pre-registered allowlist
+— `wde-cli`, `opencode`, `claude-code`, `codex`, `cursor`,
+`generic-mcp-client` by default, overridable with
+`OAUTH_CLIENT_IDS`. There is no dynamic registration and no
+client secret (public clients; approval requires the owner's API
+key, so a client_id alone grants nothing).
+
+Token facts: access tokens live 1 hour by default
+(`OAUTH_ACCESS_TOKEN_TTL_SECONDS`), are audience-bound to
+`<WDE_PUBLIC_URL>/mcp`, and carry the scopes the owner approved
+(never more than the approving key's). Refresh tokens rotate on
+every use; reusing an old one revokes the whole family. Set
+`WDE_PUBLIC_URL` to the deployment's public base URL behind a TLS
+proxy — changing it invalidates issued tokens. Device codes expire
+after 10 minutes (`OAUTH_DEVICE_CODE_TTL_SECONDS`) and polling
+faster than the advertised interval returns `slow_down`.
+
+## 6. ChatGPT on the web — read this first
 
 Official docs:
 <https://learn.chatgpt.com/api/docs/guides/custom-mcp-server> and
@@ -272,9 +322,9 @@ MCPs" permission). It requires a **public HTTPS** endpoint (or a
 Secure MCP Tunnel for private servers) and supports **OAuth or no
 authentication** — it cannot send a static API-key header.
 
-Web Design Extractor currently authenticates with bearer API keys
-and has no OAuth 2.1 front end, so **ChatGPT on the web cannot
-connect to it directly today**. Do not expose an unauthenticated
+Web Design Extractor's OAuth support is the device grant for CLI
+clients (section 5); it has no authorization-code/PKCE front end,
+so **ChatGPT on the web cannot connect to it directly today**. Do not expose an unauthenticated
 `/mcp` to work around this. Options that do work:
 
 - **ChatGPT desktop app / Codex**: shares the Codex configuration
@@ -283,7 +333,7 @@ connect to it directly today**. Do not expose an unauthenticated
   yourself (reverse proxy / identity provider) and connect that —
   untested by this project; you own that security boundary.
 
-## 6. Generic MCP clients
+## 7. Generic MCP clients
 
 Any client supporting Streamable HTTP with custom headers, or
 stdio servers, works. Generic shapes (field names vary):
@@ -322,7 +372,7 @@ ChatGPT web above), env-var interpolation syntax differs
 prompts vary. The server exposes tools only — no MCP resources or
 prompts — and tool results never inline asset bytes.
 
-## 7. Installing the Agent Skills
+## 8. Installing the Agent Skills
 
 The skills follow the open Agent Skills format
 (<https://agentskills.io/specification>): a folder per skill with
@@ -338,7 +388,7 @@ The skills contain no credentials and no server address: the MCP
 registration (sections 1–5) is the connection, configured
 separately by each user.
 
-## 8. REST fallback (any client that can run HTTP/shell)
+## 9. REST fallback (any client that can run HTTP/shell)
 
 ```bash
 export WDE_BASE=http://127.0.0.1:3000
@@ -370,7 +420,7 @@ curl -s -o export.zip "$WDE_BASE/v1/exports/<export-id>/download" \
 
 Full contract: [`API.md`](API.md) / [`../openapi.yaml`](../openapi.yaml).
 
-## 9. Safety rules for agents
+## 10. Safety rules for agents
 
 - Only extract sites you are authorized to inspect; never bypass
   login, paywalls, CAPTCHAs, or access controls.

@@ -1,6 +1,6 @@
 # MCP integration
 
-> **Status: implemented (Milestone 4, v0.8.0; current release v0.9.0).** Streamable HTTP at
+> **Status: implemented (Milestone 4, v0.8.0; current release v1.0.0).** Streamable HTTP at
 > `/mcp` on the API process, plus a stdio adapter (`wde-mcp`) for
 > local desktop/CLI clients. Built on the official MCP TypeScript
 > SDK (`@modelcontextprotocol/server`, pinned in the lockfile).
@@ -32,8 +32,20 @@ Create keys with `npm run create-api-key -- --owner <you>`
 (add `--scopes extract:read` for a read-only key). Never put keys
 in prompts or skill files; use your client's secret/env mechanism.
 
-OAuth 2.1 is **not** implemented; per-user bearer API keys are the
-auth model for this self-hosted deployment.
+Since v1.0.0, `/mcp` (and REST) also accept **OAuth access tokens**
+from the device authorization grant (RFC 8628), built for
+coding-agent CLIs in headless/SSH settings: run `wde login`, approve
+the user code in any browser with your API key, and the CLI receives
+a short-lived, audience-bound access token plus a rotating refresh
+token. Discovery: `/.well-known/oauth-protected-resource` and
+`/.well-known/oauth-authorization-server`; 401 responses carry a
+`WWW-Authenticate` challenge pointing at the protected-resource
+metadata. Client ids are a pre-registered allowlist
+(`OAUTH_CLIENT_IDS`, default `wde-cli,opencode,claude-code,codex,cursor,generic-mcp-client`);
+there is no dynamic registration and no authorization-code/PKCE
+flow, so browser clients that require redirect OAuth (e.g. ChatGPT
+on the web) still cannot connect directly. See
+[`CLIENT-SETUP.md`](CLIENT-SETUP.md) for the login walkthrough.
 
 ## Tools
 
@@ -133,7 +145,10 @@ source checkout. Diagnostics go to stderr; stdout is the MCP wire.
 
 ## Known limitations
 
-- No OAuth 2.1 / dynamic client registration; bearer API keys only.
+- OAuth is device-grant only (RFC 8628) with a pre-registered
+  client allowlist: no authorization-code/PKCE flow and no dynamic
+  client registration, so redirect-OAuth browser clients (ChatGPT
+  on the web) cannot connect directly.
 - No MCP resources/prompts yet — tools only.
 - No signed download URLs (same limitation as REST).
 - HTTP responses are JSON (tools emit no mid-call notifications);
