@@ -88,15 +88,13 @@ services:
       - pgdata:/var/lib/postgresql/data
     networks:
       - data
+    # Run directly as the image's postgres user (uid/gid 70 in
+    # postgres:17-alpine): the named volume inherits that ownership
+    # from the image, and the entrypoint never needs root, chmod, or
+    # a user switch — all of which cap_drop/no-new-privileges block.
+    user: "70:70"
     cap_drop:
       - ALL
-    # Entrypoint starts as root, chmod/chowns the data dir, then drops
-    # to the postgres user; without these it cannot switch users.
-    cap_add:
-      - CHOWN
-      - FOWNER
-      - SETGID
-      - SETUID
     security_opt:
       - no-new-privileges:true
     healthcheck:
