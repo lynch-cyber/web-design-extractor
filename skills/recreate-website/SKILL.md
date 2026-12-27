@@ -10,7 +10,7 @@ metadata:
 
 # Recreate a website from extraction results
 
-> Status (v0.7.0): `design-system/*.json` in exports contain real
+> Status (v0.8.0): `design-system/*.json` in exports contain real
 > Milestone 2 tokens with confidence + evidence. Recreate from
 > tokens/components/layout regions plus screenshots/assets; treat
 > components as inferred visual patterns, not source components.
