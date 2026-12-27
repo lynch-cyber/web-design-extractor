@@ -13,6 +13,9 @@
  *   -> GET pages/assets/screenshots/design/components (M2)
  *   -> POST export (202) -> poll completed -> GET download ZIP
  *   -> verify ZIP v1.0 layout + manifest schemaVersion
+ *   -> MCP stdio (dist/mcp/stdio.js): initialize -> tools/list
+ *      -> extract_website -> poll -> design/components -> export
+ *      (the workflow the Agent Skills teach, Milestone 5)
  *
  * Also proves default-deny: private targets that are NOT on the
  * explicit ALLOW_PRIVATE_TARGETS host:port allowlist (only the two
@@ -94,7 +97,11 @@ function readZip(buf: Buffer): Map<string, Buffer> {
 }
 
 async function main(): Promise<void> {
-  for (const entry of ["dist/api/server.js", "dist/worker.js"]) {
+  for (const entry of [
+    "dist/api/server.js",
+    "dist/worker.js",
+    "dist/mcp/stdio.js",
+  ]) {
     if (!existsSync(path.join(root, entry))) {
       throw new Error(`${entry} missing — run "npm run build" first`);
     }
@@ -421,6 +428,135 @@ async function main(): Promise<void> {
       colorsFile.status === "complete" && (colorsFile.tokens?.length ?? 0) > 0,
       "design-system/colors.json contains real tokens",
     );
+
+    // Milestone 5: the workflow the Agent Skills teach, driven
+    // through the REAL MCP stdio server process (dist/mcp/stdio.js)
+    // exactly as a desktop/CLI MCP client would: initialize ->
+    // tools/list -> extract_website -> poll -> design/components
+    // -> export_project -> get_export_status.
+    console.log("[smoke] MCP stdio phase (dist/mcp/stdio.js)…");
+    const mcp = spawn("node", ["dist/mcp/stdio.js"], {
+      cwd: root,
+      env: { ...env, WDE_API_KEY: apiKey },
+    });
+    children.push(mcp);
+    mcp.stderr?.on("data", (d: Buffer) => logs.push(`[mcp] ${d}`));
+    let mcpBuf = "";
+    const mcpPending = new Map<number, (msg: Record<string, any>) => void>();
+    mcp.stdout?.on("data", (d: Buffer) => {
+      mcpBuf += d.toString();
+      let nl: number;
+      while ((nl = mcpBuf.indexOf("\n")) >= 0) {
+        const line = mcpBuf.slice(0, nl).trim();
+        mcpBuf = mcpBuf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line) as Record<string, any>;
+        if (typeof msg.id === "number" && mcpPending.has(msg.id)) {
+          mcpPending.get(msg.id)?.(msg);
+          mcpPending.delete(msg.id);
+        }
+      }
+    });
+    let mcpNextId = 0;
+    const mcpRpc = (
+      method: string,
+      params?: Record<string, unknown>,
+    ): Promise<Record<string, any>> =>
+      new Promise((resolve, reject) => {
+        const id = ++mcpNextId;
+        const timer = setTimeout(
+          () => reject(new Error(`MCP ${method} timed out`)),
+          60_000,
+        );
+        mcpPending.set(id, (msg) => {
+          clearTimeout(timer);
+          resolve(msg);
+        });
+        mcp.stdin?.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
+        );
+      });
+    const mcpCall = async (
+      name: string,
+      args: Record<string, unknown> = {},
+    ): Promise<Record<string, any>> => {
+      const res = await mcpRpc("tools/call", { name, arguments: args });
+      const result = res.result as Record<string, any>;
+      assert(result && !result.isError, `MCP tool ${name} succeeded`);
+      return JSON.parse(result.content[0].text as string);
+    };
+    const init = await mcpRpc("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "wde-smoke", version: "0" },
+    });
+    assert(init.result, "MCP stdio initialize ok");
+    mcp.stdin?.write(
+      `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+    );
+    const toolList = await mcpRpc("tools/list");
+    const toolNames = (toolList.result.tools as { name: string }[]).map(
+      (t) => t.name,
+    );
+    assert(
+      toolNames.length === 10 && toolNames.includes("extract_website"),
+      `MCP tools/list exposes the 10 tools (${toolNames.join(", ")})`,
+    );
+    const mcpJob = await mcpCall("extract_website", {
+      url: fixture.baseUrl,
+      options: { mode: "visual", maxPages: 2, maxDepth: 1 },
+    });
+    assert(mcpJob.id, `MCP extract_website queued job ${mcpJob.id}`);
+    let mcpStatus: Record<string, any> = {};
+    const mcpDeadline = Date.now() + 240_000;
+    while (Date.now() < mcpDeadline) {
+      mcpStatus = await mcpCall("get_extraction_status", {
+        jobId: mcpJob.id,
+      });
+      if (["completed", "failed", "cancelled"].includes(mcpStatus.status))
+        break;
+      await sleep(1_000);
+    }
+    assert(
+      mcpStatus.status === "completed",
+      `MCP extraction completed (status ${mcpStatus.status})`,
+    );
+    const mcpDesign = await mcpCall("get_design_tokens", {
+      jobId: mcpJob.id,
+      limit: 200,
+    });
+    assert(
+      (mcpDesign.tokens as unknown[]).length > 0 &&
+        (mcpDesign.layoutRegions as unknown[]).length > 0,
+      `MCP get_design_tokens: ${mcpDesign.tokens.length} tokens, ${mcpDesign.layoutRegions.length} layout regions`,
+    );
+    const mcpComponents = await mcpCall("get_components", {
+      jobId: mcpJob.id,
+      limit: 200,
+    });
+    assert(
+      mcpComponents.pagination.total > 0,
+      `MCP get_components: ${mcpComponents.pagination.total} inferred patterns`,
+    );
+    const mcpExport = await mcpCall("export_project", {
+      jobId: mcpJob.id,
+      format: "zip",
+    });
+    assert(mcpExport.id, `MCP export_project queued export ${mcpExport.id}`);
+    let mcpExportState: Record<string, any> = {};
+    const mcpExportDeadline = Date.now() + 120_000;
+    while (Date.now() < mcpExportDeadline) {
+      mcpExportState = await mcpCall("get_export_status", {
+        exportId: mcpExport.id,
+      });
+      if (["completed", "failed"].includes(mcpExportState.status)) break;
+      await sleep(500);
+    }
+    assert(
+      mcpExportState.status === "completed",
+      `MCP export completed (${mcpExportState.byteSize} bytes)`,
+    );
+    mcp.stdin?.end();
 
     console.log(`\n[smoke] PASS — ${checks} checks, job ${jobId}`);
   } catch (error) {
