@@ -6,12 +6,13 @@ server, install the Agent Skills, or fall back to REST.
 > Status (v0.9.0): MCP server (Streamable HTTP `/mcp` + stdio
 > `wde-mcp`), three Agent Skills in `skills/`, and the REST API all
 > exist. Config formats below were checked against each client's
-> official documentation on 2026-12-27; client UIs change often,
+> official documentation on 2026-12-27 (OpenCode added
+> 2026-12-28); client UIs change often,
 > so follow the linked official docs if your menus differ. The
 > MCP workflow itself is verified end-to-end locally (stdio server
 > process against a fixture site, in `npm run smoke`); it has
 > **not** been tested inside the real ChatGPT / Claude Code /
-> Cursor applications.
+> Cursor / OpenCode applications.
 
 ## 0. Prerequisites (all clients)
 
@@ -178,7 +179,85 @@ cp -r skills/extract-website skills/analyze-design \
 Note: hosted Cloud Agents do not read `~/.cursor/mcp.json`; use
 project config or team-distributed servers there.
 
-## 4. ChatGPT on the web — read this first
+## 4. OpenCode
+
+Official docs: <https://opencode.ai/docs/mcp-servers> and
+<https://opencode.ai/docs/skills>. OpenCode supports remote
+(Streamable HTTP) and local (stdio) MCP servers. Remote is the
+simplest path here: the WDE stack runs once (Docker Compose) and
+OpenCode connects to it.
+
+One command (writes the project config; add `--global` for every
+project):
+
+```bash
+opencode mcp add web-design-extractor \
+  --url http://127.0.0.1:3000/mcp \
+  --header 'Authorization=Bearer {env:WDE_API_KEY}'
+opencode mcp list
+```
+
+Or by hand in `opencode.jsonc`. Note the current (v2) shape:
+servers live under `mcp.servers`, not directly under `mcp`, and
+because WDE authenticates with an API key rather than OAuth, set
+`"oauth": false` and send the key as a header. `{env:NAME}` is
+OpenCode's environment substitution; keep the key itself in the
+environment, never in the file:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "web-design-extractor": {
+        "type": "remote",
+        "url": "http://127.0.0.1:3000/mcp",
+        "oauth": false,
+        "headers": { "Authorization": "Bearer {env:WDE_API_KEY}" },
+      },
+    },
+  },
+}
+```
+
+stdio alternative (`type: "local"`; still needs `DATABASE_URL`,
+`REDIS_URL`, and a running worker):
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "web-design-extractor": {
+        "type": "local",
+        "command": ["node", "/path/to/web-design-extractor/dist/mcp/stdio.js"],
+        "environment": {
+          "WDE_API_KEY": "{env:WDE_API_KEY}",
+          "DATABASE_URL": "postgres://wde:password@127.0.0.1:5432/wde",
+          "REDIS_URL": "redis://127.0.0.1:6379",
+        },
+      },
+    },
+  },
+}
+```
+
+Skills: OpenCode discovers `.opencode/skills/` (project) and
+`~/.config/opencode/skills/` (global), and also reads
+`.claude/skills/` / `.agents/skills/` for compatibility:
+
+```bash
+mkdir -p .opencode/skills
+cp -r skills/extract-website skills/analyze-design \
+      skills/recreate-website .opencode/skills/
+```
+
+Then prompt normally, e.g. "extract https://example.com with
+web-design-extractor and recreate its hero section" — the skills
+teach the async extract → poll → design/components → export
+workflow on top of the tools.
+
+## 5. ChatGPT on the web — read this first
 
 Official docs:
 <https://learn.chatgpt.com/api/docs/guides/custom-mcp-server> and
@@ -204,7 +283,7 @@ connect to it directly today**. Do not expose an unauthenticated
   yourself (reverse proxy / identity provider) and connect that —
   untested by this project; you own that security boundary.
 
-## 5. Generic MCP clients
+## 6. Generic MCP clients
 
 Any client supporting Streamable HTTP with custom headers, or
 stdio servers, works. Generic shapes (field names vary):
@@ -243,7 +322,7 @@ ChatGPT web above), env-var interpolation syntax differs
 prompts vary. The server exposes tools only — no MCP resources or
 prompts — and tool results never inline asset bytes.
 
-## 6. Installing the Agent Skills
+## 7. Installing the Agent Skills
 
 The skills follow the open Agent Skills format
 (<https://agentskills.io/specification>): a folder per skill with
@@ -259,7 +338,7 @@ The skills contain no credentials and no server address: the MCP
 registration (sections 1–5) is the connection, configured
 separately by each user.
 
-## 7. REST fallback (any client that can run HTTP/shell)
+## 8. REST fallback (any client that can run HTTP/shell)
 
 ```bash
 export WDE_BASE=http://127.0.0.1:3000
@@ -291,7 +370,7 @@ curl -s -o export.zip "$WDE_BASE/v1/exports/<export-id>/download" \
 
 Full contract: [`API.md`](API.md) / [`../openapi.yaml`](../openapi.yaml).
 
-## 8. Safety rules for agents
+## 9. Safety rules for agents
 
 - Only extract sites you are authorized to inspect; never bypass
   login, paywalls, CAPTCHAs, or access controls.
