@@ -331,3 +331,22 @@ Integration tests use a real JSON-RPC client over the SDK
 in-memory transport plus HTTP inject (tool list, validation, full
 flow, ownership, read-only scope, SSRF, unauthenticated HTTP).
 OAuth 2.1 and MCP resources/prompts are not implemented.
+
+## Milestone 5 (v0.9.0) — Agent Skills
+
+The three skills were rewritten from stubs into working guides
+(skill version 1.0.0) mapped exactly to the 10 MCP tools plus REST
+fallback, with rights/safety boundaries in each. `test/skills.test.ts`
+validates frontmatter/trigger descriptions, checks every named MCP
+tool against the real registry and every named REST endpoint
+against the routes in `src/api/app.ts`, requires the safety
+boundaries, and scans for secret-like patterns. `npm run smoke`
+gained an MCP stdio phase driving the real `dist/mcp/stdio.js`
+process through the taught workflow (initialize, tools/list,
+extract fixture, poll, design/components, export). Per-client
+setup guides (Claude Code, Codex, Cursor, ChatGPT, generic) were
+checked against official client documentation on 2026-12-27.
+Honest limits: not tested inside real ChatGPT/Claude Code/Cursor
+apps; ChatGPT on the web requires OAuth/no-auth for custom MCP
+servers and cannot send a static API-key header, so it cannot
+connect to WDE directly until OAuth 2.1 exists.

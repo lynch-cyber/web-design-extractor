@@ -60,7 +60,7 @@ A website extractor is an SSRF-capable service. Treat every submitted URL, redir
 - [ ] Resource exhaustion / crawl trap
 - [ ] Secret leakage in logs or manifests
 
-## Implementation status (Milestones 1–4, v0.8.0)
+## Implementation status (Milestones 1–5, v0.9.0)
 
 Implemented in `src/security/url-policy.ts` and `src/core/extract.ts`:
 

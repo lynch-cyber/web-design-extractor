@@ -50,12 +50,21 @@ status lives in [`IMPLEMENTATION-STATUS.md`](IMPLEMENTATION-STATUS.md).
 - [x] Auth: same Bearer API keys + scopes + owner scoping as REST;
       no unauthenticated remote MCP (OAuth 2.1 not implemented)
 
-## Milestone 5 — Agent Skills (instructions only today)
+## Milestone 5 — Agent Skills (v0.9.0)
 
-- [x] Skill files: extract, analyze, recreate (`skills/`)
-- [ ] Skills validated end-to-end against a real MCP server
-- [ ] Client setup guides beyond REST (see
-      [`CLIENT-SETUP.md`](CLIENT-SETUP.md))
+- [x] Skill files: extract, analyze, recreate (`skills/`), real
+      working guides mapped to the 10 MCP tools + REST fallback,
+      with rights/safety boundaries
+- [x] Automated skill validation (`test/skills.test.ts`):
+      frontmatter, trigger descriptions, tool/endpoint existence
+      against the real registry/routes, secret-pattern scan
+- [x] Skills workflow validated end-to-end against the real MCP
+      stdio server process in `npm run smoke` (fixture extraction
+      -> design/components -> export); not tested inside real
+      ChatGPT/Claude Code/Cursor apps
+- [x] Per-client setup guides: Claude Code, Codex, Cursor,
+      ChatGPT (web limitation documented), generic MCP clients,
+      skill installation (see [`CLIENT-SETUP.md`](CLIENT-SETUP.md))
 
 ## Production hardening (cross-cutting)
 

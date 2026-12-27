@@ -1,6 +1,6 @@
 # MCP integration
 
-> **Status: implemented (Milestone 4, v0.8.0).** Streamable HTTP at
+> **Status: implemented (Milestone 4, v0.8.0; current release v0.9.0).** Streamable HTTP at
 > `/mcp` on the API process, plus a stdio adapter (`wde-mcp`) for
 > local desktop/CLI clients. Built on the official MCP TypeScript
 > SDK (`@modelcontextprotocol/server`, pinned in the lockfile).

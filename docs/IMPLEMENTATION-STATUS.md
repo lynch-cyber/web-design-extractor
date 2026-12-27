@@ -5,7 +5,7 @@ Honest status per milestone (brief §14): **implemented**, **tested**,
 [`CODING-AGENT-BRIEF.md`](CODING-AGENT-BRIEF.md); detailed per-stage
 notes are in [`IMPLEMENTATION-NOTES.md`](IMPLEMENTATION-NOTES.md).
 
-Current version: **0.8.0** — Milestones 1–4 (brief scope) complete;
+Current version: **0.9.0** — Milestones 1–5 (brief scope) complete;
 Docker runtime verified in CI (2026-12-27).
 
 ## Milestone 1 — Reliable extraction engine
@@ -222,12 +222,47 @@ design/components read endpoints with Milestone 2 (see above).
 
 ## Milestone 5 — Agent Skills
 
-**Partially present, instructions only.** `skills/` contains
-extract/analyze/recreate `SKILL.md` workflows. They can now run
-against the REST API or the Milestone 4 MCP server; end-to-end
-validation of the skills against a live MCP client is still
-pending. Client setup guides: see
-[`CLIENT-SETUP.md`](CLIENT-SETUP.md) and [`MCP.md`](MCP.md).
+### Implemented and tested (v0.9.0)
+
+- **Three skills** in `skills/` (`extract-website`,
+  `analyze-design`, `recreate-website`, skill version 1.0.0):
+  real working guides mapped exactly to the 10 MCP tools plus
+  REST fallback — async workflow, mode choice, confidence/evidence
+  discipline, audit report format, recreation workflow with
+  visual verification, and explicit rights/safety boundaries
+  (authorization, no login/paywall/CAPTCHA bypass, untrusted
+  website content, extraction ≠ reuse rights). Valid Agent Skills
+  frontmatter; no secrets or hard-coded credentials; connection
+  setup documented separately in
+  [`CLIENT-SETUP.md`](CLIENT-SETUP.md).
+- **Automated validation** (`test/skills.test.ts`): frontmatter
+  parses with required fields and spec constraints, directory
+  name = skill name, trigger descriptions present, every MCP tool
+  named in the skills exists in the real registry (and all 10 are
+  covered), every REST endpoint named exists in `src/api/app.ts`,
+  rights/safety boundaries present in each skill, secret-pattern
+  scan clean.
+- **End-to-end proof**: `npm run smoke` drives the real MCP stdio
+  server process (`dist/mcp/stdio.js`) through the workflow the
+  skills teach — initialize, tools/list (10 tools),
+  `extract_website` on the fixture, poll to completed,
+  `get_design_tokens`, `get_components`, `export_project`,
+  `get_export_status` completed.
+- **Per-client setup guides** ([`CLIENT-SETUP.md`](CLIENT-SETUP.md)):
+  Claude Code, Codex, Cursor, ChatGPT, generic MCP clients, and
+  skill installation, checked against official client docs
+  (2026-12-27) with links.
+
+### Incomplete / honest limits
+
+- **Not tested inside real client applications** (ChatGPT, Claude
+  Code, Cursor) — unavailable in the dev environment. Config
+  formats follow official docs; the MCP workflow is verified
+  locally over stdio + HTTP inject.
+- **ChatGPT on the web cannot connect directly**: it requires
+  OAuth or no authentication for custom MCP servers and cannot
+  send a static API-key header; WDE has no OAuth 2.1 yet. The
+  ChatGPT desktop app / Codex path (shared config) works.
 
 ## Security blockers before public deployment
 
