@@ -48,6 +48,7 @@ export class InMemoryRepository implements Repository {
   private responsive = new Map<string, ResponsiveAnalysisRecord>();
   private oauthDeviceCodes = new Map<string, OAuthDeviceCodeRecord>();
   private oauthTokens = new Map<string, OAuthTokenRecord>();
+  private sweepLockHeld = false;
 
   private ownedJob(owner: OwnerScope, jobId: string): JobRecord | null {
     const job = this.jobs.get(jobId);
@@ -773,5 +774,121 @@ export class InMemoryRepository implements Repository {
     return [...this.responsive.values()]
       .filter((r) => r.ownerId === owner.ownerId && r.jobId === jobId)
       .map((r) => structuredClone(r));
+  }
+
+  /* ------------- signed downloads + retention sweeper (v1.1.0) ------------- */
+
+  async getExportById(exportId: string): Promise<ExportRecord | null> {
+    const e = this.exports.get(exportId);
+    return e ? structuredClone(e) : null;
+  }
+
+  async getAssetById(assetId: string): Promise<AssetRecord | null> {
+    const a = this.assets.get(assetId);
+    return a ? structuredClone(a) : null;
+  }
+
+  private expiredExports(now: Date): ExportRecord[] {
+    return [...this.exports.values()]
+      .filter(
+        (e) =>
+          e.expiresAt !== null &&
+          e.expiresAt < now &&
+          e.status !== "queued" &&
+          e.status !== "running",
+      )
+      .sort(
+        (a, b) =>
+          (a.expiresAt as Date).getTime() - (b.expiresAt as Date).getTime(),
+      );
+  }
+
+  async listExpiredExports(now: Date, limit: number): Promise<ExportRecord[]> {
+    return this.expiredExports(now)
+      .slice(0, limit)
+      .map((e) => structuredClone(e));
+  }
+
+  async deleteExpiredExports(ids: string[], now: Date): Promise<number> {
+    const eligible = new Set(this.expiredExports(now).map((e) => e.id));
+    let deleted = 0;
+    for (const id of ids) {
+      if (eligible.has(id) && this.exports.delete(id)) deleted++;
+    }
+    return deleted;
+  }
+
+  private retentionJobs(cutoff: Date): JobRecord[] {
+    const terminal = new Set(["completed", "failed", "cancelled"]);
+    return [...this.jobs.values()]
+      .filter(
+        (j) =>
+          terminal.has(j.status) && (j.completedAt ?? j.updatedAt) < cutoff,
+      )
+      .sort(
+        (a, b) =>
+          (a.completedAt ?? a.updatedAt).getTime() -
+          (b.completedAt ?? b.updatedAt).getTime(),
+      );
+  }
+
+  async listRetentionJobs(cutoff: Date, limit: number): Promise<JobRecord[]> {
+    return this.retentionJobs(cutoff)
+      .slice(0, limit)
+      .map((j) => structuredClone(j));
+  }
+
+  async deleteRetentionJobs(ids: string[], cutoff: Date): Promise<number> {
+    const eligible = new Map(this.retentionJobs(cutoff).map((j) => [j.id, j]));
+    let deleted = 0;
+    for (const id of ids) {
+      const job = eligible.get(id);
+      if (!job) continue;
+      // Cascade like the FKs: results first, then the job row.
+      await this.deleteJobResults({ ownerId: job.ownerId }, id);
+      if (this.jobs.delete(id)) deleted++;
+    }
+    return deleted;
+  }
+
+  async deleteExpiredOAuth(
+    cutoff: Date,
+    limit: number,
+  ): Promise<{ deviceCodes: number; tokens: number }> {
+    let deviceCodes = 0;
+    for (const [id, c] of this.oauthDeviceCodes) {
+      if (deviceCodes >= limit) break;
+      if (c.expiresAt < cutoff && this.oauthDeviceCodes.delete(id)) {
+        deviceCodes++;
+      }
+    }
+    let tokens = 0;
+    for (const [id, t] of this.oauthTokens) {
+      if (tokens >= limit) break;
+      if (t.expiresAt < cutoff && this.oauthTokens.delete(id)) tokens++;
+    }
+    return { deviceCodes, tokens };
+  }
+
+  async countExpiredOAuth(
+    cutoff: Date,
+    limit: number,
+  ): Promise<{ deviceCodes: number; tokens: number }> {
+    const count = <T extends { expiresAt: Date }>(rows: Iterable<T>) =>
+      Math.min(limit, [...rows].filter((r) => r.expiresAt < cutoff).length);
+    return {
+      deviceCodes: count(this.oauthDeviceCodes.values()),
+      tokens: count(this.oauthTokens.values()),
+    };
+  }
+
+  async withSweepLock<T>(fn: () => Promise<T>): Promise<T | null> {
+    if (this.sweepLockHeld) return null;
+    this.sweepLockHeld = true;
+    try {
+      return await fn();
+    } finally {
+      this.sweepLockHeld = false;
+    }
   }
 }

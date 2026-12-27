@@ -22,5 +22,5 @@ export function createPool(config: AppConfig): Pool {
 }
 
 export function createRepository(pool: Pool): PgRepository {
-  return new PgRepository(poolExecutor(pool));
+  return new PgRepository(poolExecutor(pool), pool);
 }

@@ -44,6 +44,9 @@ export interface SqlExecutor {
   ): Promise<{ rows: R[]; rowCount: number | null }>;
 }
 
+/** Arbitrary stable key for the retention-sweeper advisory lock. */
+const SWEEP_LOCK_KEY = 727_001;
+
 export function poolExecutor(pool: Pool | PoolClient): SqlExecutor {
   return {
     query: (text, params) =>
@@ -442,7 +445,11 @@ const json = (v: unknown): string => JSON.stringify(v ?? {});
  * the parent job so a foreign job id can never receive rows.
  */
 export class PgRepository implements Repository {
-  constructor(private readonly db: SqlExecutor) {}
+  constructor(
+    private readonly db: SqlExecutor,
+    /** When present, enables the cross-process sweep advisory lock. */
+    private readonly pool?: Pool,
+  ) {}
 
   /* ------------------------------ projects ------------------------------ */
 
@@ -1265,6 +1272,133 @@ export class PgRepository implements Repository {
       [owner.ownerId, jobId],
     );
     return rows.map(toResponsive);
+  }
+
+  /* ------------- signed downloads + retention sweeper (v1.1.0) ------------- */
+
+  async getExportById(exportId: string): Promise<ExportRecord | null> {
+    const { rows } = await this.db.query<ExportRow>(
+      `SELECT * FROM exports WHERE id = $1`,
+      [exportId],
+    );
+    return rows[0] ? toExport(rows[0]) : null;
+  }
+
+  async getAssetById(assetId: string): Promise<AssetRecord | null> {
+    const { rows } = await this.db.query<AssetRow>(
+      `SELECT * FROM assets WHERE id = $1`,
+      [assetId],
+    );
+    return rows[0] ? toAsset(rows[0]) : null;
+  }
+
+  async listExpiredExports(now: Date, limit: number): Promise<ExportRecord[]> {
+    const { rows } = await this.db.query<ExportRow>(
+      `SELECT * FROM exports
+       WHERE expires_at IS NOT NULL AND expires_at < $1
+         AND status NOT IN ('queued', 'running')
+       ORDER BY expires_at, id LIMIT $2`,
+      [now, limit],
+    );
+    return rows.map(toExport);
+  }
+
+  async deleteExpiredExports(ids: string[], now: Date): Promise<number> {
+    if (ids.length === 0) return 0;
+    const { rowCount } = await this.db.query(
+      `DELETE FROM exports
+       WHERE id = ANY($1::uuid[]) AND expires_at IS NOT NULL
+         AND expires_at < $2 AND status NOT IN ('queued', 'running')`,
+      [ids, now],
+    );
+    return rowCount ?? 0;
+  }
+
+  async listRetentionJobs(cutoff: Date, limit: number): Promise<JobRecord[]> {
+    const { rows } = await this.db.query<JobRow>(
+      `SELECT * FROM extraction_jobs
+       WHERE status IN ('completed', 'failed', 'cancelled')
+         AND COALESCE(completed_at, updated_at) < $1
+       ORDER BY COALESCE(completed_at, updated_at), id LIMIT $2`,
+      [cutoff, limit],
+    );
+    return rows.map(toJob);
+  }
+
+  async deleteRetentionJobs(ids: string[], cutoff: Date): Promise<number> {
+    if (ids.length === 0) return 0;
+    // Child rows (pages/assets/exports/design) cascade via FK.
+    const { rowCount } = await this.db.query(
+      `DELETE FROM extraction_jobs
+       WHERE id = ANY($1::uuid[])
+         AND status IN ('completed', 'failed', 'cancelled')
+         AND COALESCE(completed_at, updated_at) < $2`,
+      [ids, cutoff],
+    );
+    return rowCount ?? 0;
+  }
+
+  async deleteExpiredOAuth(
+    cutoff: Date,
+    limit: number,
+  ): Promise<{ deviceCodes: number; tokens: number }> {
+    const codes = await this.db.query(
+      `DELETE FROM oauth_device_codes WHERE id IN (
+         SELECT id FROM oauth_device_codes
+         WHERE expires_at < $1 ORDER BY expires_at, id LIMIT $2)`,
+      [cutoff, limit],
+    );
+    const tokens = await this.db.query(
+      `DELETE FROM oauth_tokens WHERE id IN (
+         SELECT id FROM oauth_tokens
+         WHERE expires_at < $1 ORDER BY expires_at, id LIMIT $2)`,
+      [cutoff, limit],
+    );
+    return {
+      deviceCodes: codes.rowCount ?? 0,
+      tokens: tokens.rowCount ?? 0,
+    };
+  }
+
+  async countExpiredOAuth(
+    cutoff: Date,
+    limit: number,
+  ): Promise<{ deviceCodes: number; tokens: number }> {
+    const codes = await this.db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM (
+         SELECT 1 FROM oauth_device_codes WHERE expires_at < $1 LIMIT $2) t`,
+      [cutoff, limit],
+    );
+    const tokens = await this.db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM (
+         SELECT 1 FROM oauth_tokens WHERE expires_at < $1 LIMIT $2) t`,
+      [cutoff, limit],
+    );
+    return {
+      deviceCodes: codes.rows[0]?.n ?? 0,
+      tokens: tokens.rows[0]?.n ?? 0,
+    };
+  }
+
+  async withSweepLock<T>(fn: () => Promise<T>): Promise<T | null> {
+    if (!this.pool) return fn();
+    const client = await this.pool.connect();
+    try {
+      const { rows } = await client.query<{ locked: boolean }>(
+        `SELECT pg_try_advisory_lock($1) AS locked`,
+        [SWEEP_LOCK_KEY],
+      );
+      if (!rows[0]?.locked) return null;
+      try {
+        return await fn();
+      } finally {
+        await client
+          .query(`SELECT pg_advisory_unlock($1)`, [SWEEP_LOCK_KEY])
+          .catch(() => undefined);
+      }
+    } finally {
+      client.release();
+    }
   }
 
   private async count(sql: string, params: unknown[]): Promise<number> {

@@ -559,6 +559,43 @@ export interface Repository {
     owner: OwnerScope,
     jobId: string,
   ): Promise<ResponsiveAnalysisRecord[]>;
+
+  /* Signed download URLs (v1.1.0). Auth-lookup exception like
+     findApiKeysByPrefix: the caller verifies an HMAC signature
+     bound to the row's owner before serving anything, and must
+     return 404 when the row does not exist. Never expose these
+     records without that check. */
+  getExportById(exportId: string): Promise<ExportRecord | null>;
+  getAssetById(assetId: string): Promise<AssetRecord | null>;
+
+  /* Retention sweeper (v1.1.0). System-level, not owner-scoped:
+     only the sweeper service calls these. Deletes are conditional
+     (re-checking expiry/status) so concurrent sweepers and state
+     changes cannot delete active work. */
+  /** Expired exports in a terminal state, oldest first. */
+  listExpiredExports(now: Date, limit: number): Promise<ExportRecord[]>;
+  deleteExpiredExports(ids: string[], now: Date): Promise<number>;
+  /** Terminal jobs whose completion/update predates the cutoff. */
+  listRetentionJobs(cutoff: Date, limit: number): Promise<JobRecord[]>;
+  deleteRetentionJobs(ids: string[], cutoff: Date): Promise<number>;
+  /**
+   * Delete OAuth device codes and tokens whose expiry predates
+   * `cutoff` (now - grace), bounded per table. Returns counts.
+   */
+  deleteExpiredOAuth(
+    cutoff: Date,
+    limit: number,
+  ): Promise<{ deviceCodes: number; tokens: number }>;
+  /** Count-only variant for dry-run sweeps. */
+  countExpiredOAuth(
+    cutoff: Date,
+    limit: number,
+  ): Promise<{ deviceCodes: number; tokens: number }>;
+  /**
+   * Run `fn` under a cross-process sweep lock when the adapter
+   * supports one. Resolves null when another sweeper holds it.
+   */
+  withSweepLock<T>(fn: () => Promise<T>): Promise<T | null>;
 }
 
 export type { DesignToken };
