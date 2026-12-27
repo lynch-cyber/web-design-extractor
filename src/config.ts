@@ -1,0 +1,234 @@
+import path from "node:path";
+import { z } from "zod";
+
+/**
+ * Central, validated configuration (Tahap A).
+ *
+ * Rules:
+ * - Nothing here weakens the SSRF guard. `ALLOW_PRIVATE_TARGETS` only
+ *   accepts an explicit comma-separated allowlist of `host` or
+ *   `host:port` entries (for local test fixtures). Blanket values such
+ *   as `true` / `*` are rejected at startup.
+ * - `DATABASE_URL` / `REDIS_URL` are only required by the processes
+ *   that use them (migrate / worker / API); pass the matching
+ *   `require*` flag so e.g. the CLI keeps working without them.
+ * - Validation errors name the offending variable but never echo its
+ *   value (URLs may embed credentials).
+ */
+
+const intFromEnv = (min: number, max: number) =>
+  z.coerce.number().int().min(min).max(max);
+
+const allowPrivateTargetsSchema = z
+  .string()
+  .optional()
+  .transform((raw, ctx): string[] | undefined => {
+    if (raw === undefined || raw.trim() === "") return undefined;
+    const entries = raw
+      .split(",")
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    for (const entry of entries) {
+      if (entry === "true" || entry === "*" || entry === "all") {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "ALLOW_PRIVATE_TARGETS must be an explicit host[:port] allowlist, not a blanket allow",
+        });
+        return z.NEVER;
+      }
+      // host, host:port, [ipv6], [ipv6]:port — no scheme, path or creds.
+      if (!/^(\[[0-9a-f:]+\]|[a-z0-9.-]+)(:\d{1,5})?$/.test(entry)) {
+        ctx.addIssue({
+          code: "custom",
+          message: "ALLOW_PRIVATE_TARGETS entries must be host or host:port",
+        });
+        return z.NEVER;
+      }
+    }
+    return entries;
+  });
+
+const envSchema = z.object({
+  NODE_ENV: z
+    .enum(["development", "test", "production"])
+    .default("development"),
+  HOST: z.string().min(1).default("127.0.0.1"),
+  PORT: intFromEnv(1, 65_535).default(3000),
+  DATABASE_URL: z.string().min(1).optional(),
+  REDIS_URL: z.string().min(1).optional(),
+  STORAGE_ROOT: z.string().min(1).default("./storage"),
+  QUEUE_NAME: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .default("extraction"),
+  WORKER_CONCURRENCY: intFromEnv(1, 32).optional(),
+  /** Legacy alias from the first .env.example. */
+  BROWSER_WORKERS: intFromEnv(1, 32).optional(),
+  JOB_TIMEOUT_SECONDS: intFromEnv(5, 86_400).default(900),
+  JOB_MAX_ATTEMPTS: intFromEnv(1, 10).default(3),
+  JOB_RETRY_BACKOFF_MS: intFromEnv(0, 600_000).default(5_000),
+  CANCEL_POLL_INTERVAL_MS: intFromEnv(50, 60_000).default(1_000),
+  MAX_ASSET_BYTES: intFromEnv(1_024, 500_000_000).default(25_000_000),
+  MAX_TOTAL_BYTES: intFromEnv(1_024, 5_000_000_000).default(200_000_000),
+  MAX_ASSETS: intFromEnv(1, 100_000).default(500),
+  ALLOW_PRIVATE_TARGETS: allowPrivateTargetsSchema,
+  PUBLIC_BASE_URL: z.string().url().optional(),
+  MAX_JOB_PAGES: intFromEnv(1, 1_000).default(20),
+  /** Server-side cap on crawl link depth (Tahap C). */
+  MAX_CRAWL_DEPTH: intFromEnv(0, 10).default(2),
+  /** Export queue name; defaults to `<QUEUE_NAME>-exports`. */
+  EXPORT_QUEUE_NAME: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .optional(),
+  /** API rate limit per owner+IP (Tahap B). */
+  RATE_LIMIT_MAX: intFromEnv(1, 100_000).default(120),
+  RATE_LIMIT_WINDOW_SECONDS: intFromEnv(1, 86_400).default(60),
+  /**
+   * CORS allowlist (Tahap B): comma-separated exact origins.
+   * Empty/unset = deny-by-default (no CORS headers). `*` is rejected:
+   * this API is bearer-token authenticated and must not be callable
+   * from arbitrary web origins.
+   */
+  CORS_ALLOWED_ORIGINS: z
+    .string()
+    .optional()
+    .transform((raw, ctx): string[] => {
+      if (raw === undefined || raw.trim() === "") return [];
+      const origins = raw
+        .split(",")
+        .map((o) => o.trim())
+        .filter(Boolean);
+      for (const origin of origins) {
+        let parsed: URL;
+        try {
+          parsed = new URL(origin);
+        } catch {
+          ctx.addIssue({
+            code: "custom",
+            message: "CORS_ALLOWED_ORIGINS entries must be exact origins",
+          });
+          return z.NEVER;
+        }
+        if (
+          origin === "*" ||
+          (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+          parsed.origin !== origin
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            message:
+              "CORS_ALLOWED_ORIGINS entries must be exact http(s) origins (no wildcard, path or trailing slash)",
+          });
+          return z.NEVER;
+        }
+      }
+      return origins;
+    }),
+  /** Export download lifetime recorded on the export row (Tahap B). */
+  EXPORT_TTL_HOURS: intFromEnv(1, 8_760).default(24),
+});
+
+export interface AppConfig {
+  nodeEnv: "development" | "test" | "production";
+  host: string;
+  port: number;
+  databaseUrl?: string;
+  redisUrl?: string;
+  /** Absolute path; job output lives under `<storageRoot>/jobs/<jobId>`. */
+  storageRoot: string;
+  queueName: string;
+  workerConcurrency: number;
+  jobTimeoutMs: number;
+  jobMaxAttempts: number;
+  jobRetryBackoffMs: number;
+  cancelPollIntervalMs: number;
+  maxAssetBytes: number;
+  maxTotalBytes: number;
+  maxAssets: number;
+  maxJobPages: number;
+  maxCrawlDepth: number;
+  exportQueueName: string;
+  publicBaseUrl?: string;
+  rateLimitMax: number;
+  rateLimitWindowMs: number;
+  /** Exact CORS origins; empty = deny-by-default. */
+  corsAllowedOrigins: string[];
+  exportTtlMs: number;
+  /**
+   * Explicit private-target allowlist (`host` / `host:port`), or
+   * undefined for the default-deny SSRF policy. Tests only.
+   */
+  allowPrivateTargets?: string[];
+}
+
+export class ConfigError extends Error {
+  readonly code = "CONFIG_INVALID";
+  constructor(message: string) {
+    super(message);
+    this.name = "ConfigError";
+  }
+}
+
+export interface LoadConfigOptions {
+  requireDatabase?: boolean;
+  requireRedis?: boolean;
+}
+
+export function loadConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  options: LoadConfigOptions = {},
+): AppConfig {
+  const parsed = envSchema.safeParse(env);
+  if (!parsed.success) {
+    const problems = parsed.error.issues.map((issue) => {
+      const name = issue.path.join(".") || "env";
+      return `${name}: ${issue.message}`;
+    });
+    throw new ConfigError(`Invalid configuration — ${problems.join("; ")}`);
+  }
+  const e = parsed.data;
+  if (options.requireDatabase && !e.DATABASE_URL) {
+    throw new ConfigError("Invalid configuration — DATABASE_URL: required");
+  }
+  if (options.requireRedis && !e.REDIS_URL) {
+    throw new ConfigError("Invalid configuration — REDIS_URL: required");
+  }
+  if (e.DATABASE_URL && !/^postgres(ql)?:\/\//.test(e.DATABASE_URL)) {
+    throw new ConfigError(
+      "Invalid configuration — DATABASE_URL: must be a postgres:// URL",
+    );
+  }
+  if (e.REDIS_URL && !/^rediss?:\/\//.test(e.REDIS_URL)) {
+    throw new ConfigError(
+      "Invalid configuration — REDIS_URL: must be a redis:// URL",
+    );
+  }
+  return {
+    nodeEnv: e.NODE_ENV,
+    host: e.HOST,
+    port: e.PORT,
+    databaseUrl: e.DATABASE_URL,
+    redisUrl: e.REDIS_URL,
+    storageRoot: path.resolve(e.STORAGE_ROOT),
+    queueName: e.QUEUE_NAME,
+    workerConcurrency: e.WORKER_CONCURRENCY ?? e.BROWSER_WORKERS ?? 2,
+    jobTimeoutMs: e.JOB_TIMEOUT_SECONDS * 1_000,
+    jobMaxAttempts: e.JOB_MAX_ATTEMPTS,
+    jobRetryBackoffMs: e.JOB_RETRY_BACKOFF_MS,
+    cancelPollIntervalMs: e.CANCEL_POLL_INTERVAL_MS,
+    maxAssetBytes: e.MAX_ASSET_BYTES,
+    maxTotalBytes: e.MAX_TOTAL_BYTES,
+    maxAssets: e.MAX_ASSETS,
+    maxJobPages: e.MAX_JOB_PAGES,
+    maxCrawlDepth: e.MAX_CRAWL_DEPTH,
+    exportQueueName: e.EXPORT_QUEUE_NAME ?? `${e.QUEUE_NAME}-exports`,
+    publicBaseUrl: e.PUBLIC_BASE_URL,
+    rateLimitMax: e.RATE_LIMIT_MAX,
+    rateLimitWindowMs: e.RATE_LIMIT_WINDOW_SECONDS * 1_000,
+    corsAllowedOrigins: e.CORS_ALLOWED_ORIGINS,
+    exportTtlMs: e.EXPORT_TTL_HOURS * 3_600_000,
+    allowPrivateTargets: e.ALLOW_PRIVATE_TARGETS,
+  };
+}
