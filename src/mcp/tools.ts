@@ -27,6 +27,7 @@ import type { ExportQueue } from "../jobs/export-queue.js";
 import type { ExtractionQueue } from "../jobs/queue.js";
 import { createExtractionJob } from "../jobs/service.js";
 import { TargetBlockedError } from "../security/url-policy.js";
+import { mintSignedDownloadUrl } from "../auth/signed-urls.js";
 
 /**
  * MCP tool layer (Milestone 4). Thin adapter only: every handler
@@ -47,7 +48,8 @@ import { TargetBlockedError } from "../security/url-policy.js";
  *   POST /v1/extractions.
  * - Results are compact JSON summaries with pagination; asset and
  *   screenshot bytes are never inlined (no base64) — only metadata
- *   plus the scoped REST download reference.
+ *   plus a short-lived signed download URL (v1.1.0) that needs no
+ *   API key until it expires.
  * - Website-derived content (titles, alt text, tokens, selectors)
  *   is untrusted data extracted from third-party pages. It is
  *   returned as data with provenance, never as instructions.
@@ -132,6 +134,23 @@ export function createMcpServer(
   const owner: OwnerScope = {
     ownerId: principal.ownerId,
     projectId: principal.projectId ?? undefined,
+  };
+
+  /** Short-lived signed download URL for one owned resource. */
+  const signedDownload = (
+    type: "export" | "asset",
+    resourceId: string,
+  ): { url: string; expiresAt: string; expiresInSeconds: number } => {
+    const signed = mintSignedDownloadUrl(config, {
+      ownerId: principal.ownerId,
+      type,
+      resourceId,
+    });
+    return {
+      url: signed.url,
+      expiresAt: signed.expiresAt.toISOString(),
+      expiresInSeconds: signed.expiresInSeconds,
+    };
   };
 
   const server = new McpServer(
@@ -353,10 +372,16 @@ export function createMcpServer(
           finalUrl: asset.finalUrl,
           extractedAt: asset.createdAt.toISOString(),
         },
-        download: {
-          via: "export",
-          hint: "Asset bytes ship inside export_project ZIPs; they are never inlined in tool results.",
-        },
+        download: asset.storageKey
+          ? {
+              via: "signed-url",
+              ...signedDownload("asset", asset.id),
+              hint: "Short-lived signed URL; no API key needed until it expires. Bytes are never inlined in tool results.",
+            }
+          : {
+              via: "export",
+              hint: "Asset bytes are not stored individually; use export_project ZIPs.",
+            },
         note: UNTRUSTED_NOTE,
       };
     }),
@@ -461,7 +486,7 @@ export function createMcpServer(
     {
       title: "Get screenshots",
       description:
-        "Screenshot references (metadata only, no image bytes) for an extraction job.",
+        "Screenshot references (metadata + short-lived signed download URLs, no image bytes) for an extraction job.",
       inputSchema: z.strictObject({ jobId, ...pagination }),
       annotations: { readOnlyHint: true },
     },
@@ -480,6 +505,9 @@ export function createMcpServer(
               typeof asset.sourceContext.viewport === "string"
                 ? asset.sourceContext.viewport
                 : null,
+            ...(asset.storageKey
+              ? { download: signedDownload("asset", asset.id) }
+              : {}),
           })),
           page,
         ),
@@ -535,14 +563,21 @@ export function createMcpServer(
     {
       title: "Get export status",
       description:
-        "Export status; when completed, includes the scoped REST download path (requires the same API key; no signed/public URL).",
+        "Export status; when completed, includes a short-lived signed download URL (no API key needed until it expires).",
       inputSchema: z.strictObject({ exportId: z.uuid() }),
       annotations: { readOnlyHint: true },
     },
     guard(READ_SCOPE, async (args) => {
       const exp = await repo.getExport(owner, args.exportId);
       if (!exp) throw notFound("Export");
-      return { ...serializeExport(exp) };
+      const downloadable =
+        exp.status === "completed" &&
+        exp.storageKey !== null &&
+        !(exp.expiresAt && exp.expiresAt <= new Date());
+      return {
+        ...serializeExport(exp),
+        ...(downloadable ? { download: signedDownload("export", exp.id) } : {}),
+      };
     }),
   );
 
