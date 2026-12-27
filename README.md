@@ -7,8 +7,8 @@ render a page, collect its design assets, and package them (manifest +
 ZIP + screenshots) so a coding agent can study the design before writing
 frontend code.
 
-**Status: Milestones 1–2 complete (v0.7.0), except Docker runtime
-verification.** Core extractor with bounded same-origin crawl,
+**Status: Milestones 1–4 complete (v0.8.0).** Core extractor with
+bounded same-origin crawl,
 visual intelligence (design tokens / layout regions / inferred
 component patterns / responsive comparison, all with confidence +
 evidence), PostgreSQL persistence, BullMQ async jobs, REST API with
@@ -18,7 +18,9 @@ stack is verified in CI (2026-12-27): image build, `compose up`
 with migrate/api/worker, health/readiness, API-key creation,
 default-deny SSRF rejection, and a real extraction through the
 containerised worker/Chromium under the compose hardening.
-MCP is not implemented yet — see
+MCP server (Milestone 4): Streamable HTTP at `/mcp` plus a stdio
+adapter (`wde-mcp`), same API-key auth/scopes/ownership as REST —
+see [`docs/MCP.md`](docs/MCP.md). See
 [`docs/IMPLEMENTATION-STATUS.md`](docs/IMPLEMENTATION-STATUS.md) for
 the honest implemented/tested/incomplete/blocked list.
 
