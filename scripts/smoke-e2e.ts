@@ -16,6 +16,9 @@
  *   -> MCP stdio (dist/mcp/stdio.js): initialize -> tools/list
  *      -> extract_website -> poll -> design/components -> export
  *      (the workflow the Agent Skills teach, Milestone 5)
+ *   -> OAuth device grant: device_authorization -> approve with the
+ *      API key -> token -> MCP tools/list with the access token ->
+ *      revoke -> token rejected (v1.0.0)
  *
  * Also proves default-deny: private targets that are NOT on the
  * explicit ALLOW_PRIVATE_TARGETS host:port allowlist (only the two
@@ -557,6 +560,83 @@ async function main(): Promise<void> {
       `MCP export completed (${mcpExportState.byteSize} bytes)`,
     );
     mcp.stdin?.end();
+
+    // OAuth device grant (RFC 8628) against the real API process:
+    // start flow -> approve on the verification endpoint with the
+    // API key -> redeem -> call MCP with the access token -> revoke.
+    console.log("[smoke] OAuth device grant phase…");
+    const formHeaders = {
+      "content-type": "application/x-www-form-urlencoded",
+    };
+    const deviceRes = await fetch(`${base}/oauth/device_authorization`, {
+      method: "POST",
+      headers: formHeaders,
+      body: new URLSearchParams({ client_id: "wde-cli" }),
+    });
+    const device = (await deviceRes.json()) as {
+      device_code: string;
+      user_code: string;
+    };
+    assert(
+      deviceRes.ok && device.device_code && device.user_code,
+      "device_authorization issued device+user codes (values not printed)",
+    );
+    const approveRes = await fetch(`${base}/oauth/device`, {
+      method: "POST",
+      headers: formHeaders,
+      body: new URLSearchParams({
+        step: "decide",
+        user_code: device.user_code,
+        api_key: apiKey as string,
+        decision: "approve",
+      }),
+    });
+    assert(approveRes.ok, "owner approved the device code");
+    const tokenRes = await fetch(`${base}/oauth/token`, {
+      method: "POST",
+      headers: formHeaders,
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: device.device_code,
+        client_id: "wde-cli",
+      }),
+    });
+    const oauthTokens = (await tokenRes.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+    };
+    assert(
+      tokenRes.ok && oauthTokens.access_token?.startsWith("wde_at_"),
+      "access token issued (value not printed)",
+    );
+    const mcpOAuth = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${oauthTokens.access_token}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {},
+      }),
+    });
+    assert(mcpOAuth.ok, "MCP tools/list works with OAuth access token");
+    const revokeRes = await fetch(`${base}/oauth/revoke`, {
+      method: "POST",
+      headers: formHeaders,
+      body: new URLSearchParams({
+        token: oauthTokens.refresh_token ?? "",
+        client_id: "wde-cli",
+      }),
+    });
+    assert(revokeRes.ok, "refresh token revoked");
+    const afterRevoke = await fetch(`${base}/v1/extractions`, {
+      headers: { authorization: `Bearer ${oauthTokens.access_token}` },
+    });
+    assert(afterRevoke.status === 401, "revoked family token rejected (401)");
 
     console.log(`\n[smoke] PASS — ${checks} checks, job ${jobId}`);
   } catch (error) {
