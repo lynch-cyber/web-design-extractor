@@ -1,9 +1,19 @@
 #!/usr/bin/env node
+import { writeFile } from "node:fs/promises";
+import { deviceLogin, revokeDeviceToken } from "./auth/device-login.js";
 import { extractWebsite } from "./core/extract.js";
 
 function usage(): string {
   return [
     "Usage: wde extract <url> [--out <dir>] [options]",
+    "       wde login [--server <url>] [--client-id <id>] [--scope <scopes>]",
+    "                 [--out <file>]",
+    "       wde logout --token <token> [--server <url>] [--client-id <id>]",
+    "",
+    "login: OAuth device-code sign-in for coding-agent CLIs. Prints a",
+    "verification URL + code to approve in any browser, then prints",
+    "the access token and a ready-to-paste Authorization header.",
+    "--out also writes tokens as JSON to a file with 0600 permissions.",
     "",
     "Options:",
     "  --out <dir>               Output folder (ZIP written next to it)",
@@ -28,6 +38,120 @@ function usage(): string {
     "Example:",
     "  npm run extract -- https://example.com --out ./output/example",
   ].join("\n");
+}
+
+async function loginMain(argv: string[]): Promise<number> {
+  let server = process.env.WDE_SERVER_URL ?? "http://127.0.0.1:3000";
+  let clientId: string | undefined;
+  let scope: string | undefined;
+  let outFile: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string;
+    switch (arg) {
+      case "--server":
+        server = argv[++i] ?? server;
+        break;
+      case "--client-id":
+        clientId = argv[++i];
+        break;
+      case "--scope":
+        scope = argv[++i];
+        break;
+      case "--out":
+        outFile = argv[++i];
+        break;
+      case "-h":
+      case "--help":
+        console.log(usage());
+        return 0;
+      default:
+        console.error(`Unknown option: ${arg}\n\n${usage()}`);
+        return 2;
+    }
+  }
+  const result = await deviceLogin({
+    server,
+    clientId,
+    scope,
+    onPrompt: ({ verificationUriComplete, userCode, expiresIn }) => {
+      console.log("To authorize this CLI, open:");
+      console.log(`  ${verificationUriComplete}`);
+      console.log(`and confirm the code: ${userCode}`);
+      console.log(`(expires in ${Math.round(expiresIn / 60)} minutes)`);
+      console.log("Waiting for approval…");
+    },
+  });
+  console.log(
+    `\nAccess token (scope: ${result.scope}, ` +
+      `expires in ${result.expiresIn}s):`,
+  );
+  console.log(result.accessToken);
+  console.log("\nUse it as an MCP/REST bearer header, e.g. in OpenCode:");
+  console.log(
+    `  "headers": { "Authorization": "Bearer ${result.accessToken}" }`,
+  );
+  console.log(
+    "Claude Code / Codex / Cursor: same Authorization header in their " +
+      "MCP server config (see docs/CLIENT-SETUP.md).",
+  );
+  if (result.refreshToken) {
+    console.log(`\nRefresh token (keep secret, rotates on use):`);
+    console.log(result.refreshToken);
+  }
+  if (outFile) {
+    await writeFile(
+      outFile,
+      JSON.stringify(
+        {
+          server,
+          accessToken: result.accessToken,
+          refreshToken: result.refreshToken,
+          scope: result.scope,
+          expiresIn: result.expiresIn,
+          obtainedAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      ) + "\n",
+      { mode: 0o600 },
+    );
+    console.log(`\nTokens written to ${outFile} (mode 0600).`);
+  }
+  return 0;
+}
+
+async function logoutMain(argv: string[]): Promise<number> {
+  let server = process.env.WDE_SERVER_URL ?? "http://127.0.0.1:3000";
+  let clientId: string | undefined;
+  let token: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string;
+    switch (arg) {
+      case "--server":
+        server = argv[++i] ?? server;
+        break;
+      case "--client-id":
+        clientId = argv[++i];
+        break;
+      case "--token":
+        token = argv[++i];
+        break;
+      case "-h":
+      case "--help":
+        console.log(usage());
+        return 0;
+      default:
+        console.error(`Unknown option: ${arg}\n\n${usage()}`);
+        return 2;
+    }
+  }
+  if (!token) {
+    console.error("wde logout requires --token <access-or-refresh-token>");
+    return 2;
+  }
+  await revokeDeviceToken({ server, token, clientId });
+  console.log("Token revoked.");
+  return 0;
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -177,12 +301,15 @@ async function main(argv: string[]): Promise<number> {
   return 0;
 }
 
-main(process.argv.slice(2)).then(
+(async () => {
+  const argv = process.argv.slice(2);
+  if (argv[0] === "login") return loginMain(argv.slice(1));
+  if (argv[0] === "logout") return logoutMain(argv.slice(1));
+  return main(argv);
+})().then(
   (code) => process.exit(code),
   (error: unknown) => {
-    console.error(
-      `Extraction failed: ${error instanceof Error ? error.message : error}`,
-    );
+    console.error(`Failed: ${error instanceof Error ? error.message : error}`);
     process.exit(1);
   },
 );

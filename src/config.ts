@@ -74,6 +74,44 @@ const envSchema = z.object({
   MAX_ASSETS: intFromEnv(1, 100_000).default(500),
   ALLOW_PRIVATE_TARGETS: allowPrivateTargetsSchema,
   PUBLIC_BASE_URL: z.string().url().optional(),
+  /**
+   * Public base URL of this deployment (OAuth issuer/audience and
+   * verification links). Takes precedence over PUBLIC_BASE_URL.
+   * Set this when behind a TLS reverse proxy; tokens are
+   * audience-bound to it, so changing it invalidates issued tokens.
+   */
+  WDE_PUBLIC_URL: z.string().url().optional(),
+  /**
+   * OAuth device-grant client registry: comma-separated known
+   * client_ids. Unknown client_ids are rejected (invalid_client);
+   * there is no dynamic registration. Unset = built-in CLI list.
+   */
+  OAUTH_CLIENT_IDS: z
+    .string()
+    .optional()
+    .transform((raw, ctx): string[] | undefined => {
+      if (raw === undefined || raw.trim() === "") return undefined;
+      const ids = raw
+        .split(",")
+        .map((e) => e.trim())
+        .filter(Boolean);
+      for (const id of ids) {
+        if (!/^[A-Za-z0-9._-]{1,64}$/.test(id)) {
+          ctx.addIssue({
+            code: "custom",
+            message:
+              "OAUTH_CLIENT_IDS entries must be 1-64 chars of [A-Za-z0-9._-]",
+          });
+          return z.NEVER;
+        }
+      }
+      return ids;
+    }),
+  OAUTH_DEVICE_CODE_TTL_SECONDS: intFromEnv(60, 3_600).default(600),
+  OAUTH_ACCESS_TOKEN_TTL_SECONDS: intFromEnv(60, 86_400).default(3_600),
+  OAUTH_REFRESH_TOKEN_TTL_SECONDS: intFromEnv(3_600, 31_536_000).default(
+    2_592_000,
+  ),
   MAX_JOB_PAGES: intFromEnv(1, 1_000).default(20),
   /** Server-side cap on crawl link depth (Tahap C). */
   MAX_CRAWL_DEPTH: intFromEnv(0, 10).default(2),
@@ -151,6 +189,11 @@ export interface AppConfig {
   maxCrawlDepth: number;
   exportQueueName: string;
   publicBaseUrl?: string;
+  /** OAuth device-grant client allowlist; undefined = built-in CLI list. */
+  oauthClientIds?: string[];
+  oauthDeviceCodeTtlMs: number;
+  oauthAccessTokenTtlMs: number;
+  oauthRefreshTokenTtlMs: number;
   rateLimitMax: number;
   rateLimitWindowMs: number;
   /** Exact CORS origins; empty = deny-by-default. */
@@ -224,7 +267,11 @@ export function loadConfig(
     maxJobPages: e.MAX_JOB_PAGES,
     maxCrawlDepth: e.MAX_CRAWL_DEPTH,
     exportQueueName: e.EXPORT_QUEUE_NAME ?? `${e.QUEUE_NAME}-exports`,
-    publicBaseUrl: e.PUBLIC_BASE_URL,
+    publicBaseUrl: e.WDE_PUBLIC_URL ?? e.PUBLIC_BASE_URL,
+    oauthClientIds: e.OAUTH_CLIENT_IDS,
+    oauthDeviceCodeTtlMs: e.OAUTH_DEVICE_CODE_TTL_SECONDS * 1_000,
+    oauthAccessTokenTtlMs: e.OAUTH_ACCESS_TOKEN_TTL_SECONDS * 1_000,
+    oauthRefreshTokenTtlMs: e.OAUTH_REFRESH_TOKEN_TTL_SECONDS * 1_000,
     rateLimitMax: e.RATE_LIMIT_MAX,
     rateLimitWindowMs: e.RATE_LIMIT_WINDOW_SECONDS * 1_000,
     corsAllowedOrigins: e.CORS_ALLOWED_ORIGINS,
