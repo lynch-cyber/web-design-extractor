@@ -10,7 +10,7 @@ metadata:
 
 # Analyze website design
 
-> Status (v0.7.0): design tokens, layout regions, inferred
+> Status (v0.8.0): design tokens, layout regions, inferred
 > component patterns and responsive changes are produced
 > (Milestone 2) with confidence + evidence — read them from
 > `GET /v1/extractions/:id/design|components`, manifest `design.*`,
