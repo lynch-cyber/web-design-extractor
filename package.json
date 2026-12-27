@@ -1,6 +1,6 @@
 {
   "name": "web-design-extractor",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -21,7 +21,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "mcp:stdio": "tsx src/mcp/stdio.ts",
+    "start:mcp": "node dist/mcp/stdio.js"
   },
   "dependencies": {
     "@fastify/cors": "^11.0.0",
@@ -46,6 +48,7 @@
     "vitest": "^3.0.0"
   },
   "bin": {
-    "wde": "dist/cli.js"
+    "wde": "dist/cli.js",
+    "wde-mcp": "dist/mcp/stdio.js"
   }
 }
