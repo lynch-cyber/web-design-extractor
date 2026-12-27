@@ -21,8 +21,8 @@ status lives in [`IMPLEMENTATION-STATUS.md`](IMPLEMENTATION-STATUS.md).
 - [x] Manifest schemaVersion "1.0" + structured ZIP layout
 - [x] Deterministic fixture test suite (embedded Postgres/Valkey)
 - [x] Dockerfile (multi-stage) + compose stack + CI + formatter
-- [ ] Docker build/compose smoke on a real Docker host (blocked:
-      no Docker on the dev machine; CI builds the image)
+- [x] Docker build/compose smoke verified in GitHub Actions CI
+      (2026-12-27; no Docker on the dev machine)
 - [ ] Signed short-lived download URLs; export/job retention sweeper
 - [ ] Metrics endpoint (queue depth, duration, failure rate, bytes)
 
@@ -42,11 +42,13 @@ status lives in [`IMPLEMENTATION-STATUS.md`](IMPLEMENTATION-STATUS.md).
 - [x] Core extraction/export API (delivered with Milestone 1)
 - [x] Design/components endpoints (delivered with Milestone 2)
 
-## Milestone 4 — MCP server (not started)
+## Milestone 4 — MCP server (v0.8.0)
 
-- [ ] Streamable HTTP transport + tools over shared services
-- [ ] stdio adapter for local clients
-- [ ] Auth model for remote MCP (OAuth 2.1 or per-user bearer)
+- [x] Streamable HTTP transport (`/mcp`) + 10 brief §8 tools over
+      shared services, strict Zod inputs, paginated compact output
+- [x] stdio adapter for local clients (`wde-mcp`)
+- [x] Auth: same Bearer API keys + scopes + owner scoping as REST;
+      no unauthenticated remote MCP (OAuth 2.1 not implemented)
 
 ## Milestone 5 — Agent Skills (instructions only today)
 

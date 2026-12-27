@@ -3,11 +3,10 @@
 How coding agents (ChatGPT, Codex, Claude Code, Cursor, generic
 clients) can use Web Design Extractor **today**.
 
-> Honest status: there is **no MCP server yet** (Milestone 4), so
-> there is nothing to register in an MCP client config. The working
-> integration is the REST API + the instruction files in `skills/`.
-> When MCP lands, this guide will gain per-client MCP snippets; see
-> [`MCP.md`](MCP.md) for the plan.
+> Status: the MCP server exists (Milestone 4, v0.8.0) — register
+> `/mcp` (Streamable HTTP) or the `wde-mcp` stdio adapter in your
+> MCP client; see [`MCP.md`](MCP.md) for config snippets, auth and
+> the tool list. The REST workflow below remains fully supported.
 
 ## 1. Run the service
 

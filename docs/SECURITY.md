@@ -60,7 +60,7 @@ A website extractor is an SSRF-capable service. Treat every submitted URL, redir
 - [ ] Resource exhaustion / crawl trap
 - [ ] Secret leakage in logs or manifests
 
-## Implementation status (Milestones 1–2, v0.7.0)
+## Implementation status (Milestones 1–4, v0.8.0)
 
 Implemented in `src/security/url-policy.ts` and `src/core/extract.ts`:
 
@@ -87,6 +87,17 @@ Implemented in `src/security/url-policy.ts` and `src/core/extract.ts`:
   - `nosniff`, error envelope without stack traces or filesystem
     paths, authorization headers redacted from logs. Export downloads
     are owner-checked attachments with `nosniff` + `no-store`.
+- MCP (M4): Streamable HTTP at `/mcp` sits behind the same Bearer
+  API-key auth + rate limit as REST (unauthenticated requests are
+  rejected before the MCP handler); stdio verifies `WDE_API_KEY`
+  at startup and refuses to start without a valid key. Tool scopes
+  mirror REST (`extract:write` for extract/export, `extract:read`
+  for getters), every id is owner-scoped (cross-owner = not
+  found), and `extract_website` uses the identical SSRF validation
+  - queue path as `POST /v1/extractions`. Tool results never inline
+    asset/screenshot bytes and label website-derived fields as
+    untrusted data. No OAuth 2.1 yet — bearer keys are the model;
+    keep `/mcp` on loopback or behind TLS.
 - Visual-intelligence collection (M2) reads computed styles + DOM
   geometry only, with hard caps (elements/candidates/observations/
   tokens); page text is never collected and selectors are rebuilt

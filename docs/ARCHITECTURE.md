@@ -1,8 +1,7 @@
 # Architecture and module boundaries
 
-Status: Milestones 1–2 implemented (v0.7.0). MCP (Milestone 4) is
-**not** implemented; anything below marked _(planned)_ does not
-exist yet. See
+Status: Milestones 1–4 implemented (v0.8.0). Anything below marked
+_(planned)_ does not exist yet. See
 [`IMPLEMENTATION-STATUS.md`](IMPLEMENTATION-STATUS.md).
 
 ## Runtime components
@@ -27,8 +26,10 @@ exist yet. See
    `<STORAGE_ROOT>/jobs/<jobId>/` in the export layout.
 7. **CLI / library** (`src/cli.ts`, `src/index.ts`): synchronous
    single-run extraction without DB/queue.
-8. **MCP adapter** _(planned, placeholder only)_ and **Agent Skills**
-   (instruction files in `skills/`, no privileged execution).
+8. **MCP adapter** (`src/mcp/`): Streamable HTTP at `/mcp` on the
+   API process + stdio entrypoint (`wde-mcp`); thin tool layer over
+   the same services/repository as REST. **Agent Skills** are
+   instruction files in `skills/`, no privileged execution.
 
 ## Data flow
 
@@ -80,7 +81,10 @@ GET /v1/exports/:id/download (owner-checked, attachment, nosniff)
 - `src/api/` — Fastify app (`buildApp`, injectable for tests) +
   server bootstrap.
 - `src/admin/` — `create-api-key` CLI.
-- `src/mcp/` — placeholder; no transport or tools yet.
+- `src/mcp/` — Milestone 4: `tools.ts` (10 tools over shared
+  services, per-tool scope checks), `server.ts` (Streamable HTTP
+  handler factory; principal from API-key auth), `stdio.ts`
+  (local adapter; `WDE_API_KEY` verified at startup).
 
 ## Deployment shape
 
@@ -96,7 +100,6 @@ path today; see the README quickstart.
 
 ## Planned (not built)
 
-- MCP stdio + Streamable HTTP adapters over the same services as
-  REST (Milestone 4).
+- OAuth 2.1 for MCP, MCP resources/prompts.
 - S3-compatible storage, signed download URLs, retention sweeper,
   metrics endpoint.

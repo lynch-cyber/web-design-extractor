@@ -311,3 +311,23 @@ remains unverified (no Docker on this machine), unchanged from
 Milestone 1. Note: running the engine from TypeScript sources
 (tsx CLI/dev worker) needed an in-page `__name` shim for
 esbuild keepNames helpers inside page.evaluate callbacks.
+
+## Milestone 4 (v0.8.0) — MCP server
+
+Implemented per brief §8 on the official
+`@modelcontextprotocol/server` SDK (2.6.0, API verified from the
+installed type definitions: `McpServer.registerTool`,
+`createMcpHandler` fetch handler with authInfo pass-through,
+`serveStdio`, `InMemoryTransport`). Streamable HTTP at `/mcp` on
+the Fastify app behind the same Bearer API-key auth hook + rate
+limit as REST; stdio adapter (`wde-mcp`) verifies `WDE_API_KEY` at
+startup and refuses to start without a valid key. Exactly the 10
+brief tools, thin handlers over the same services/repository and
+shared serializers (`src/api/serializers.ts`, extracted from
+`app.ts` so REST/MCP shapes cannot drift); per-tool scope checks;
+owner-scoped ids (cross-owner = NOT_FOUND); `extract_website`
+reuses `createExtractionJob` (same SSRF validation + queue).
+Integration tests use a real JSON-RPC client over the SDK
+in-memory transport plus HTTP inject (tool list, validation, full
+flow, ownership, read-only scope, SSRF, unauthenticated HTTP).
+OAuth 2.1 and MCP resources/prompts are not implemented.

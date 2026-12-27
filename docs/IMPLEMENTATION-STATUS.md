@@ -5,8 +5,8 @@ Honest status per milestone (brief §14): **implemented**, **tested**,
 [`CODING-AGENT-BRIEF.md`](CODING-AGENT-BRIEF.md); detailed per-stage
 notes are in [`IMPLEMENTATION-NOTES.md`](IMPLEMENTATION-NOTES.md).
 
-Current version: **0.7.0** — Milestones 1–2 (brief scope) complete
-except Docker runtime verification (see Blocked).
+Current version: **0.8.0** — Milestones 1–4 (brief scope) complete;
+Docker runtime verified in CI (2026-12-27).
 
 ## Milestone 1 — Reliable extraction engine
 
@@ -184,20 +184,50 @@ design/components read endpoints with Milestone 2 (see above).
 
 ## Milestone 4 — MCP server
 
-**Not implemented.** `src/mcp/server.ts` is a placeholder constant;
-there is no stdio or Streamable HTTP transport and no tools. The
-planned tool surface is documented in [`MCP.md`](MCP.md) as a plan,
-not as available functionality. The
-`@modelcontextprotocol/server` dependency is present but unused.
+### Implemented and tested (v0.8.0)
+
+- **Transports**: Streamable HTTP at `/mcp` on the API process
+  (official `@modelcontextprotocol/server` SDK, `createMcpHandler`;
+  legacy 2025-era stateless clients served) and a stdio adapter
+  (`src/mcp/stdio.ts`, bin `wde-mcp`) for local clients.
+- **Tools** (brief §8, exactly 10): `extract_website`,
+  `get_extraction_status`, `get_pages`, `get_assets`,
+  `get_asset_details`, `get_design_tokens`, `get_components`,
+  `get_screenshots`, `export_project`, `get_export_status`.
+  Handlers (`src/mcp/tools.ts`) call the same services/repository
+  as REST and return the same serializer shapes; no extraction
+  logic is duplicated. Strict Zod inputs, paginated compact JSON,
+  no inlined asset/screenshot bytes.
+- **Auth**: same Bearer API keys as REST over HTTP (401 before the
+  MCP handler; rate limit applies); stdio verifies `WDE_API_KEY`
+  at startup and refuses to start without a valid key. Scopes
+  enforced per tool (`extract:write` for extract/export,
+  `extract:read` for getters); every id owner-scoped, cross-owner
+  = `NOT_FOUND`. `extract_website` uses the identical SSRF
+  validation + queue path as `POST /v1/extractions`.
+- **Tests** (`test/mcp.integration.test.ts`): real MCP
+  client↔server over the SDK in-memory transport + HTTP inject —
+  exact tool list, input validation, full
+  extract→status→pages/assets/design/components/screenshots→export
+  flow, ownership boundary, read-only scope, SSRF rejection,
+  unauthenticated HTTP rejection.
+- Guide: [`MCP.md`](MCP.md).
+
+### Incomplete / honest limits
+
+- No OAuth 2.1; bearer API keys are the auth model.
+- No MCP resources/prompts; tools only.
+- stdio mode needs the same DATABASE_URL/REDIS_URL + a running
+  worker; it is an adapter onto the deployment, not standalone.
 
 ## Milestone 5 — Agent Skills
 
 **Partially present, instructions only.** `skills/` contains
-extract/analyze/recreate `SKILL.md` workflows. They assume a
-configured REST API (which exists) or MCP server (which does not);
-the analyze/recreate flows can now use Milestone 2 design output
-via REST (MCP still absent). Client setup guides: see
-[`CLIENT-SETUP.md`](CLIENT-SETUP.md) (REST-based today).
+extract/analyze/recreate `SKILL.md` workflows. They can now run
+against the REST API or the Milestone 4 MCP server; end-to-end
+validation of the skills against a live MCP client is still
+pending. Client setup guides: see
+[`CLIENT-SETUP.md`](CLIENT-SETUP.md) and [`MCP.md`](MCP.md).
 
 ## Security blockers before public deployment
 
