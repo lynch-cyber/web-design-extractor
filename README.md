@@ -7,7 +7,7 @@ render a page, collect its design assets, and package them (manifest +
 ZIP + screenshots) so a coding agent can study the design before writing
 frontend code.
 
-**Status: Milestones 1–4 complete (v0.8.0).** Core extractor with
+**Status: Milestones 1–5 complete (v0.9.0).** Core extractor with
 bounded same-origin crawl,
 visual intelligence (design tokens / layout regions / inferred
 component patterns / responsive comparison, all with confidence +
@@ -20,7 +20,11 @@ default-deny SSRF rejection, and a real extraction through the
 containerised worker/Chromium under the compose hardening.
 MCP server (Milestone 4): Streamable HTTP at `/mcp` plus a stdio
 adapter (`wde-mcp`), same API-key auth/scopes/ownership as REST —
-see [`docs/MCP.md`](docs/MCP.md). See
+see [`docs/MCP.md`](docs/MCP.md). Agent Skills (Milestone 5):
+`extract-website`, `analyze-design`, and `recreate-website` in
+[`skills/`](skills/), validated by automated tests against the
+real MCP tool registry and REST routes, with per-client setup in
+[`docs/CLIENT-SETUP.md`](docs/CLIENT-SETUP.md). See
 [`docs/IMPLEMENTATION-STATUS.md`](docs/IMPLEMENTATION-STATUS.md) for
 the honest implemented/tested/incomplete/blocked list.
 
@@ -189,14 +193,13 @@ blocked targets are never reached.
 
 ## Not yet implemented
 
-- MCP server (stdio / Streamable HTTP) — placeholder only;
-  [`docs/MCP.md`](docs/MCP.md) is the plan, and
-  [`docs/CLIENT-SETUP.md`](docs/CLIENT-SETUP.md) covers REST-based
-  agent setup today.
+- OAuth 2.1 for MCP (bearer API keys are the auth model; this
+  means ChatGPT on the web, which requires OAuth, cannot connect
+  directly — see [`docs/CLIENT-SETUP.md`](docs/CLIENT-SETUP.md)).
+- MCP resources/prompts (tools only).
 - Signed/short-lived download URLs (exports are downloaded with the
   API key), export/job retention sweeper, metrics endpoint,
   `robots.txt` handling.
-- Docker runtime verification (above).
 
 Contracts and plans: [`openapi.yaml`](openapi.yaml),
 [`docs/API.md`](docs/API.md),
