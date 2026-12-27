@@ -45,6 +45,12 @@ export interface Storage {
   get(key: string): Promise<Readable>;
   exists(key: string): Promise<boolean>;
   delete(key: string): Promise<void>;
+  /**
+   * Delete every object under a key prefix (retention sweeper:
+   * `jobs/<jobId>/`). Prefix must be a non-empty relative path;
+   * implementations must refuse to delete the storage root itself.
+   */
+  deletePrefix(prefix: string): Promise<void>;
   /** Move an object to a new key (dedupe finalize). */
   move(fromKey: string, toKey: string): Promise<void>;
 }
@@ -159,6 +165,18 @@ export class LocalStorage implements Storage {
 
   async delete(key: string): Promise<void> {
     await rm(this.resolve(key), { force: true });
+  }
+
+  async deletePrefix(prefix: string): Promise<void> {
+    const normalized = prefix.replace(/\/+$/, "");
+    if (!normalized || normalized === ".") {
+      throw new Error("unsafe storage prefix");
+    }
+    const absolute = this.resolve(normalized);
+    if (absolute === path.resolve(this.root)) {
+      throw new Error("unsafe storage prefix");
+    }
+    await rm(absolute, { force: true, recursive: true });
   }
 
   async move(fromKey: string, toKey: string): Promise<void> {
