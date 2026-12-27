@@ -48,6 +48,9 @@ jobs:
       # CI-only throwaway; compose interpolation prefers shell env
       # over the .env file copied from the example.
       POSTGRES_PASSWORD: ci-only-throwaway-password
+      # CI-only throwaway; production requires a real secret or the
+      # API refuses to start (v1.1.0 signed download URLs).
+      WDE_SIGNING_SECRET: ci-only-throwaway-signing-secret-0123456789
     steps:
       - uses: actions/checkout@v6 # v6+ required: repo uses SHA-256 object IDs, v4 checkout cannot fetch them
       - name: Prepare .env from example
