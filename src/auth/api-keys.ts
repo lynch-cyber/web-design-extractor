@@ -89,8 +89,13 @@ export async function issueApiKey(
 export interface AuthenticatedPrincipal {
   ownerId: string;
   projectId: string | null;
+  /** API key id, or OAuth access-token record id for OAuth principals. */
   apiKeyId: string;
   scopes: string[];
+  /** How the principal authenticated; absent means API key. */
+  authMethod?: "api_key" | "oauth";
+  /** OAuth client_id, present for OAuth principals. */
+  clientId?: string;
 }
 
 /**
