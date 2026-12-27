@@ -75,7 +75,6 @@ x-app-hardening: &app-hardening
   read_only: true
   tmpfs:
     - /tmp:size=512m,mode=1777
-  pids_limit: 512
   restart: unless-stopped
 
 services:
@@ -165,6 +164,7 @@ services:
         limits:
           cpus: "1.0"
           memory: 512M
+          pids: 512
     healthcheck:
       test:
         - CMD
@@ -202,6 +202,7 @@ services:
         limits:
           cpus: "2.0"
           memory: 2G
+          pids: 512
     healthcheck:
       # Process liveness only: the worker touches this file every 15s.
       # It does not prove queue progress — check API /ready (worker

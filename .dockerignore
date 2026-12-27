@@ -5,8 +5,8 @@
 node_modules
 dist
 output
-storage
-data
+/storage
+/data
 coverage
 .env
 .env.*

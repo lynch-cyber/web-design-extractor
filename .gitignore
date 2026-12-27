@@ -4,7 +4,7 @@ dist/
 .env.*
 !.env.example
 data/
-storage/
+/storage/
 coverage/
 *.log
 .DS_Store
