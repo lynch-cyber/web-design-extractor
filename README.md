@@ -7,7 +7,7 @@ render a page, collect its design assets, and package them (manifest +
 ZIP + screenshots) so a coding agent can study the design before writing
 frontend code.
 
-**Status: Milestones 1–5 complete (v0.9.0).** Core extractor with
+**Status: Milestones 1–5 complete, OAuth device grant for CLIs (v1.0.0).** Core extractor with
 bounded same-origin crawl,
 visual intelligence (design tokens / layout regions / inferred
 component patterns / responsive comparison, all with confidence +
@@ -193,9 +193,11 @@ blocked targets are never reached.
 
 ## Not yet implemented
 
-- OAuth 2.1 for MCP (bearer API keys are the auth model; this
-  means ChatGPT on the web, which requires OAuth, cannot connect
-  directly — see [`docs/CLIENT-SETUP.md`](docs/CLIENT-SETUP.md)).
+- Redirect-based OAuth (authorization code + PKCE) for MCP: auth
+  is API keys plus the OAuth device grant for coding-agent CLIs
+  (`wde login`, RFC 8628). ChatGPT on the web, which requires
+  redirect OAuth, cannot connect directly — see
+  [`docs/CLIENT-SETUP.md`](docs/CLIENT-SETUP.md).
 - MCP resources/prompts (tools only).
 - Signed/short-lived download URLs (exports are downloaded with the
   API key), export/job retention sweeper, metrics endpoint,

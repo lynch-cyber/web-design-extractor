@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Web Design Extractor API
-  version: 0.9.0
+  version: 1.0.0
   description: |
     Async website design extraction jobs for authorized analysis.
 
@@ -517,12 +517,126 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "429": { $ref: "#/components/responses/RateLimited" }
+  /oauth/device_authorization:
+    post:
+      security: []
+      summary: Start an OAuth device authorization flow (RFC 8628)
+      operationId: oauthDeviceAuthorization
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [client_id]
+              properties:
+                client_id:
+                  type: string
+                  description: Pre-registered client id (allowlist; unknown ids are invalid_client)
+                scope:
+                  type: string
+                  description: Space-separated subset of extract:read / extract:write (default both)
+                resource:
+                  type: string
+                  description: Optional RFC 8707 resource indicator; must identify this server
+      responses:
+        "200":
+          description: Device and user codes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  device_code: { type: string }
+                  user_code: { type: string }
+                  verification_uri: { type: string }
+                  verification_uri_complete: { type: string }
+                  expires_in: { type: integer }
+                  interval: { type: integer }
+        "400":
+          description: OAuth error (invalid_client / invalid_scope / invalid_target)
+  /oauth/token:
+    post:
+      security: []
+      summary: Redeem a device code or refresh token
+      operationId: oauthToken
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type, client_id]
+              properties:
+                grant_type:
+                  type: string
+                  enum:
+                    [
+                      "urn:ietf:params:oauth:grant-type:device_code",
+                      "refresh_token",
+                    ]
+                device_code: { type: string }
+                refresh_token: { type: string }
+                client_id: { type: string }
+                scope:
+                  type: string
+                  description: Refresh only; may narrow, never widen
+      responses:
+        "200":
+          description: Access + refresh tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token: { type: string }
+                  token_type: { type: string }
+                  expires_in: { type: integer }
+                  refresh_token: { type: string }
+                  scope: { type: string }
+        "400":
+          description: OAuth error (authorization_pending / slow_down / access_denied / expired_token / invalid_grant)
+  /oauth/revoke:
+    post:
+      security: []
+      summary: Revoke an access or refresh token (RFC 7009, always 200)
+      operationId: oauthRevoke
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+                client_id: { type: string }
+      responses:
+        "200":
+          description: Revoked (or token did not exist)
+  /.well-known/oauth-protected-resource:
+    get:
+      security: []
+      summary: OAuth protected resource metadata (RFC 9728)
+      operationId: oauthProtectedResource
+      responses:
+        "200":
+          description: Protected resource metadata
+  /.well-known/oauth-authorization-server:
+    get:
+      security: []
+      summary: OAuth authorization server metadata (RFC 8414)
+      operationId: oauthAuthorizationServer
+      responses:
+        "200":
+          description: Authorization server metadata
+
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
-      description: API key (`wde_<prefix>_<secret>`), scopes extract:read / extract:write
+      description: API key (`wde_<prefix>_<secret>`) or OAuth device-grant access token (`wde_at_...`), scopes extract:read / extract:write
   parameters:
     JobId:
       in: path

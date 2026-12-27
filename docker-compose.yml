@@ -137,7 +137,7 @@ services:
   # no-op (schema_migrations bookkeeping + advisory lock).
   migrate:
     build: .
-    image: web-design-extractor:0.9.0
+    image: web-design-extractor:1.0.0
     command: ["node", "dist/db/migrate-cli.js"]
     environment: *app-env
     networks:
@@ -156,7 +156,7 @@ services:
 
   api:
     build: .
-    image: web-design-extractor:0.9.0
+    image: web-design-extractor:1.0.0
     command: ["node", "dist/api/server.js"]
     environment: *app-env
     # Loopback only by default. Put a TLS reverse proxy in front
@@ -195,7 +195,7 @@ services:
 
   worker:
     build: .
-    image: web-design-extractor:0.9.0
+    image: web-design-extractor:1.0.0
     command: ["node", "dist/worker.js"]
     environment: *app-env
     volumes:
