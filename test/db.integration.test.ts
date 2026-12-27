@@ -49,6 +49,8 @@ describe("postgres repository", () => {
       "components",
       "exports",
       "api_keys",
+      "oauth_device_codes",
+      "oauth_tokens",
       "schema_migrations",
     ]) {
       expect(tables).toContain(expected);
@@ -197,5 +199,83 @@ describe("postgres repository", () => {
     expect(queued.total).toBe(5);
     const completed = await repo.listJobs(owner, { status: "completed" });
     expect(completed.total).toBe(0);
+  });
+  it("oauth device codes/tokens round-trip with single-claim semantics", async () => {
+    const { rawKey, record: key } = await issueApiKey(repo, alice, {
+      label: "oauth-approver",
+    });
+    expect(await authenticateApiKey(repo, rawKey)).not.toBeNull();
+    const now = new Date();
+    const code = await repo.createOAuthDeviceCode({
+      clientId: "opencode",
+      deviceCodeHash: "d".repeat(64),
+      userCodeHash: "u".repeat(64),
+      requestedScopes: ["extract:read", "extract:write"],
+      audience: "http://127.0.0.1:3000/mcp",
+      intervalSeconds: 5,
+      expiresAt: new Date(now.getTime() + 600_000),
+    });
+    expect(code.status).toBe("pending");
+    expect((await repo.findOAuthDeviceCodeByUserHash("u".repeat(64)))?.id).toBe(
+      code.id,
+    );
+
+    const decided = await repo.decideOAuthDeviceCode(code.id, {
+      status: "approved",
+      ownerId: "alice",
+      projectId: null,
+      approvedByApiKeyId: key.id,
+      grantedScopes: ["extract:read"],
+      now,
+    });
+    expect(decided?.status).toBe("approved");
+    // Second decision is refused.
+    expect(
+      await repo.decideOAuthDeviceCode(code.id, {
+        status: "denied",
+        ownerId: "alice",
+        projectId: null,
+        approvedByApiKeyId: key.id,
+        grantedScopes: [],
+        now,
+      }),
+    ).toBeNull();
+    // Claim exactly once.
+    expect((await repo.claimOAuthDeviceCode(code.id, now))?.status).toBe(
+      "consumed",
+    );
+    expect(await repo.claimOAuthDeviceCode(code.id, now)).toBeNull();
+
+    const familyId = randomUUID();
+    const refresh = await repo.createOAuthToken({
+      kind: "refresh",
+      tokenHash: "r".repeat(64),
+      familyId,
+      ownerId: "alice",
+      clientId: "opencode",
+      scopes: ["extract:read"],
+      audience: "http://127.0.0.1:3000/mcp",
+      expiresAt: new Date(now.getTime() + 86_400_000),
+    });
+    const replacement = await repo.createOAuthToken({
+      kind: "refresh",
+      tokenHash: "s".repeat(64),
+      familyId,
+      ownerId: "alice",
+      clientId: "opencode",
+      scopes: ["extract:read"],
+      audience: "http://127.0.0.1:3000/mcp",
+      expiresAt: new Date(now.getTime() + 86_400_000),
+    });
+    expect(
+      await repo.retireOAuthRefreshToken(refresh.id, replacement.id, now),
+    ).toBe(true);
+    expect(
+      await repo.retireOAuthRefreshToken(refresh.id, replacement.id, now),
+    ).toBe(false);
+    await repo.revokeOAuthTokenFamily(familyId, now);
+    expect(
+      (await repo.findOAuthTokenByHash("s".repeat(64)))?.revokedAt,
+    ).not.toBeNull();
   });
 });
