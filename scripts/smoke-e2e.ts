@@ -19,6 +19,8 @@
  *   -> OAuth device grant: device_authorization -> approve with the
  *      API key -> token -> MCP tools/list with the access token ->
  *      revoke -> token rejected (v1.0.0)
+ *   -> signed download URL: mint -> download without key -> tamper
+ *      rejected -> `wde sweep --dry-run` (v1.1.0)
  *
  * Also proves default-deny: private targets that are NOT on the
  * explicit ALLOW_PRIVATE_TARGETS host:port allowlist (only the two
@@ -127,6 +129,10 @@ async function main(): Promise<void> {
     STORAGE_ROOT: storageRoot,
     QUEUE_NAME: `smoke-${Date.now()}`,
     RATE_LIMIT_MAX: "1000",
+    // Shared signing secret so API-minted URLs verify (v1.1.0);
+    // smoke-only throwaway, dies with the embedded database.
+    WDE_SIGNING_SECRET: "smoke-only-signing-secret-0123456789abcdef",
+    PUBLIC_BASE_URL: base,
     // Explicit allowlist: ONLY the two fixture origins may be private.
     ALLOW_PRIVATE_TARGETS: `${fixture.origin},${fixture.cdnOrigin}`,
   };
@@ -637,6 +643,48 @@ async function main(): Promise<void> {
       headers: { authorization: `Bearer ${oauthTokens.access_token}` },
     });
     assert(afterRevoke.status === 401, "revoked family token rejected (401)");
+
+    // Signed download URLs (v1.1.0) against the real API process:
+    // mint with the key, download with no credential at all, then
+    // prove a tampered signature is rejected.
+    console.log("[smoke] signed download URL + sweep phase…");
+    const mintRes = await fetch(
+      `${base}/v1/exports/${mcpExport.id}/download-url`,
+      {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: "{}",
+      },
+    );
+    const minted = (await mintRes.json()) as {
+      path?: string;
+      expiresInSeconds?: number;
+    };
+    assert(
+      mintRes.ok && minted.path?.includes("sig="),
+      "signed download URL minted (value not printed)",
+    );
+    const signedDownload = await fetch(`${base}${minted.path}`);
+    const signedBytes = await signedDownload.arrayBuffer();
+    assert(
+      signedDownload.ok && signedBytes.byteLength > 0,
+      `signed URL downloads export without API key (${signedBytes.byteLength} bytes)`,
+    );
+    const tampered = (minted.path as string).replace(
+      /sig=[^&]+/,
+      `sig=${"A".repeat(43)}`,
+    );
+    const tamperedRes = await fetch(`${base}${tampered}`);
+    assert(tamperedRes.status === 403, "tampered signed URL rejected (403)");
+    const sweepOut = await execFileAsync(
+      "node",
+      ["dist/cli.js", "sweep", "--dry-run"],
+      { cwd: root, env },
+    );
+    assert(
+      /"dryRun": true/.test(sweepOut.stdout),
+      "wde sweep --dry-run runs against the real database",
+    );
 
     console.log(`\n[smoke] PASS — ${checks} checks, job ${jobId}`);
   } catch (error) {
