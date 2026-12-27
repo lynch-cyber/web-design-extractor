@@ -85,15 +85,15 @@ except Docker runtime verification (see Blocked).
   `depends_on` healthy/completed conditions, `cap_drop: ALL`,
   `no-new-privileges`, read-only rootfs, loopback-only API port,
   internal data network, explicit one-shot migrate service).
-  **Blocked**: the development machine has no Docker
-  (`docker: command not found`), so `docker build` /
-  `docker compose up` have NOT been run locally. What was verified:
-  compose/Dockerfile YAML+syntax parse, env/port/healthcheck
-  consistency against `src/config.ts` and the API routes, and CI is
-  configured to build the image. First real Docker run is a smoke
-  test — in particular Chromium sandbox behaviour under
-  `cap_drop: ALL` + `no-new-privileges` + read-only rootfs is
-  unverified. Do not add `--no-sandbox` silently if it fails; see
+  **Verified in CI (2026-12-27, GitHub Actions run #35)**: the
+  development machine has no Docker, so verification runs in CI —
+  image build, non-root runtime contents check, `docker compose up`
+  (postgres/redis healthy, migrate completes, api/worker start),
+  `/health` + `/ready`, API-key creation in the container,
+  default-deny rejection (403) of a private target, and a real
+  extraction of https://example.com completed by the containerised
+  worker/Chromium under `cap_drop: ALL` + `no-new-privileges` +
+  read-only rootfs. The code never passes `--no-sandbox`; see
   [`SECURITY.md`](SECURITY.md).
 
 ### Incomplete within Milestone 1 scope
@@ -210,6 +210,6 @@ See [`SECURITY.md`](SECURITY.md). In short:
    the worker an egress network plus the internal data network (it
    needs DB+Redis); a production deployment must add firewall/proxy
    rules blocking non-public destinations from the worker.
-3. **Docker runtime unverified** (above), including Chromium sandbox
-   under the compose hardening.
+3. **Docker runtime verified in CI** (above); a production host
+   still needs the egress firewall in item 2.
 4. No signed download URLs, no export/job retention sweeper yet.

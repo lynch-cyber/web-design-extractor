@@ -119,7 +119,7 @@ proxy resolves hostnames on its side, so only use a trusted proxy; the
 local DNS validation still runs first, but it cannot see the proxy's
 answers.
 
-## Docker / compose deployment notes (Tahap D, unverified locally)
+## Docker / compose deployment notes (Tahap D, verified in CI)
 
 The compose stack (`docker-compose.yml`) applies: non-root `pwuser`,
 `cap_drop: ALL`, `no-new-privileges`, read-only root filesystem with
@@ -140,13 +140,14 @@ Honest limits of that setup:
   (firewall/proxy) that block non-public destinations from the
   worker — compose alone cannot express that, and it is also the
   real mitigation for the DNS-rebinding TOCTOU above.
-- The image/compose have not been run on a Docker host from this
-  project yet (dev machine has no Docker; CI builds the image).
-  Chromium sandbox behaviour under `cap_drop: ALL` +
-  `no-new-privileges` + read-only rootfs is therefore unverified.
-  The code never passes `--no-sandbox`; if the sandbox fails on your
-  host, fix the host/container configuration (user namespaces,
-  seccomp profile) rather than disabling the sandbox in code.
+- The image/compose stack is verified in CI (2026-12-27, GitHub
+  Actions): full `compose up`, health/readiness, default-deny
+  rejection, and a real extraction through the containerised
+  worker/Chromium under `cap_drop: ALL` + `no-new-privileges` +
+  read-only rootfs. The code never passes `--no-sandbox`; if the
+  sandbox fails on your host, fix the host/container configuration
+  (user namespaces, seccomp profile) rather than disabling the
+  sandbox in code.
 - Named volumes have no built-in quota; enforce disk quotas at the
   host level for the `storage` volume.
 - Change `POSTGRES_PASSWORD` from the `.env.example` placeholder and
