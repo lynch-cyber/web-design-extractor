@@ -51,6 +51,12 @@ import {
   publicBaseUrl,
 } from "../auth/oauth.js";
 import { registerOAuthRoutes } from "./oauth.js";
+import {
+  hasSignedParams,
+  mintSignedDownloadUrl,
+  verifySignedDownload,
+  type SignedResourceType,
+} from "../auth/signed-urls.js";
 
 /**
  * REST API (Tahap B): async extraction jobs + API-key auth.
@@ -164,6 +170,15 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
           ],
           censor: "[redacted]",
         },
+        serializers: {
+          // Signed download URLs are credentials until they expire;
+          // never write the signature to logs.
+          req: (req: { method: string; url: string; headers: unknown }) => ({
+            method: req.method,
+            url: req.url.replace(/([?&]sig=)[^&]*/g, "$1[redacted]"),
+            headers: req.headers,
+          }),
+        },
       } as const),
     bodyLimit: 64 * 1024,
     requestIdHeader: false,
@@ -275,6 +290,16 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
     )
       return;
     const header = req.headers.authorization;
+    // Signed download URLs (v1.1.0): no bearer credential, the
+    // handler verifies the HMAC signature instead. Only the two
+    // download routes, only when sig+exp are present.
+    if (
+      !header &&
+      /^\/v1\/(exports|assets)\/[^/]+\/download$/.test(pathname) &&
+      hasSignedParams(req.query as Record<string, unknown>)
+    ) {
+      return;
+    }
     const match = header ? /^Bearer\s+(.+)$/i.exec(header.trim()) : null;
     const presented = match ? (match[1] as string).trim() : null;
     // Either credential resolves to the same principal shape: the
@@ -669,8 +694,172 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
     return serializeExport(exp);
   });
 
-  app.get("/v1/exports/:id/download", readOnly, async (req, reply) => {
+  /* -------------------- signed download URLs (v1.1.0) -------------------- */
+
+  /**
+   * Resolve download access for one resource. With a bearer
+   * principal: owner-scoped lookup (cross-owner = 404) + read scope.
+   * Without one (auth hook let sig+exp through): load by id and
+   * verify the HMAC signature bound to the row's owner; a tampered
+   * or expired signature is 403, a missing row is 404.
+   */
+  const resolveDownload = async <T extends { ownerId: string }>(
+    req: FastifyRequest,
+    type: SignedResourceType,
+    id: string,
+    what: string,
+    loadOwned: () => Promise<T | null>,
+    loadById: () => Promise<T | null>,
+  ): Promise<T> => {
+    if (req.principal) {
+      if (!hasScope(req.principal.scopes, READ_SCOPE)) {
+        throw new ApiError(
+          403,
+          "FORBIDDEN",
+          `This credential lacks the ${READ_SCOPE} scope.`,
+        );
+      }
+      const record = await loadOwned();
+      if (!record) throw notFound(what);
+      return record;
+    }
+    const record = await loadById();
+    if (!record) throw notFound(what);
+    const query = req.query as Record<string, unknown>;
+    const verdict = verifySignedDownload(config, {
+      ownerId: record.ownerId,
+      type,
+      resourceId: id,
+      exp: typeof query.exp === "string" ? query.exp : undefined,
+      sig: typeof query.sig === "string" ? query.sig : undefined,
+    });
+    if (verdict !== "ok") {
+      throw new ApiError(
+        403,
+        verdict === "expired" ? "SIGNED_URL_EXPIRED" : "SIGNED_URL_INVALID",
+        verdict === "expired"
+          ? "Signed download URL has expired. Mint a new one."
+          : "Signed download URL is invalid.",
+      );
+    }
+    return record;
+  };
+
+  const sendStoredFile = async (
+    reply: FastifyReply,
+    storageKey: string,
+    contentType: string,
+    filename: string,
+  ) => {
+    let absolute: string;
+    try {
+      absolute = resolveStoragePath(config.storageRoot, storageKey);
+    } catch {
+      throw new ApiError(
+        410,
+        "DOWNLOAD_UNAVAILABLE",
+        "File is no longer available.",
+      );
+    }
+    const fileStat = await stat(absolute).catch(() => null);
+    if (!fileStat?.isFile()) {
+      throw new ApiError(
+        410,
+        "DOWNLOAD_UNAVAILABLE",
+        "File is no longer available.",
+      );
+    }
+    return reply
+      .header("content-type", contentType)
+      .header("content-disposition", `attachment; filename="${filename}"`)
+      .header("content-length", fileStat.size)
+      .header("x-content-type-options", "nosniff")
+      .header("cache-control", "private, no-store")
+      .send(createReadStream(absolute));
+  };
+
+  app.get("/v1/exports/:id/download", async (req, reply) => {
     const { id } = parseOr400(uuidParam, req.params);
+    const exp = await resolveDownload(
+      req,
+      "export",
+      id,
+      "Export",
+      () => repo.getExport(ownerOf(req), id),
+      () => repo.getExportById(id),
+    );
+    if (exp.status !== "completed" || !exp.storageKey) {
+      throw new ApiError(
+        409,
+        "EXPORT_NOT_READY",
+        "Export is not ready for download.",
+      );
+    }
+    if (exp.expiresAt && exp.expiresAt <= new Date()) {
+      throw new ApiError(
+        410,
+        "EXPORT_EXPIRED",
+        "Export has expired. Create a new export.",
+      );
+    }
+    const extension = exp.format === "json" ? "json" : "zip";
+    return sendStoredFile(
+      reply,
+      exp.storageKey,
+      exp.format === "json" ? "application/json" : "application/zip",
+      `wde-export-${exp.id}.${extension}`,
+    );
+  });
+
+  app.get("/v1/assets/:id/download", async (req, reply) => {
+    const { id } = parseOr400(uuidParam, req.params);
+    const asset = await resolveDownload(
+      req,
+      "asset",
+      id,
+      "Asset",
+      () => repo.getAsset(ownerOf(req), id),
+      () => repo.getAssetById(id),
+    );
+    if (!asset.storageKey) {
+      throw new ApiError(
+        410,
+        "DOWNLOAD_UNAVAILABLE",
+        "Asset bytes are not stored (download failed during extraction).",
+      );
+    }
+    const extension = (asset.extension ?? "bin").replace(/[^a-z0-9]/gi, "");
+    return sendStoredFile(
+      reply,
+      asset.storageKey,
+      asset.mimeType ?? "application/octet-stream",
+      `wde-asset-${asset.id}.${extension || "bin"}`,
+    );
+  });
+
+  /* Minting signed URLs: owner-authenticated, read scope. The URL
+     is a short-lived credential — responses are no-store. */
+  const mintResponse = (
+    req: FastifyRequest,
+    type: SignedResourceType,
+    resourceId: string,
+  ) => {
+    const signed = mintSignedDownloadUrl(config, {
+      ownerId: (req.principal as AuthenticatedPrincipal).ownerId,
+      type,
+      resourceId,
+    });
+    return {
+      url: signed.url,
+      path: signed.path,
+      expiresAt: signed.expiresAt.toISOString(),
+      expiresInSeconds: signed.expiresInSeconds,
+    };
+  };
+
+  app.post("/v1/exports/:id/download-url", readOnly, async (req, reply) => {
+    const { id } = parseOr400(uuidParam, req.params);
+    parseOr400(z.strictObject({}), req.body ?? {});
     const exp = await repo.getExport(ownerOf(req), id);
     if (!exp) throw notFound("Export");
     if (exp.status !== "completed" || !exp.storageKey) {
@@ -687,38 +876,26 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
         "Export has expired. Create a new export.",
       );
     }
-    let absolute: string;
-    try {
-      absolute = resolveStoragePath(config.storageRoot, exp.storageKey);
-    } catch {
-      throw new ApiError(
-        410,
-        "EXPORT_UNAVAILABLE",
-        "Export file is no longer available.",
-      );
-    }
-    const fileStat = await stat(absolute).catch(() => null);
-    if (!fileStat?.isFile()) {
-      throw new ApiError(
-        410,
-        "EXPORT_UNAVAILABLE",
-        "Export file is no longer available.",
-      );
-    }
-    const extension = exp.format === "json" ? "json" : "zip";
     return reply
-      .header(
-        "content-type",
-        exp.format === "json" ? "application/json" : "application/zip",
-      )
-      .header(
-        "content-disposition",
-        `attachment; filename="wde-export-${exp.id}.${extension}"`,
-      )
-      .header("content-length", fileStat.size)
-      .header("x-content-type-options", "nosniff")
       .header("cache-control", "private, no-store")
-      .send(createReadStream(absolute));
+      .send(mintResponse(req, "export", id));
+  });
+
+  app.post("/v1/assets/:id/download-url", readOnly, async (req, reply) => {
+    const { id } = parseOr400(uuidParam, req.params);
+    parseOr400(z.strictObject({}), req.body ?? {});
+    const asset = await repo.getAsset(ownerOf(req), id);
+    if (!asset) throw notFound("Asset");
+    if (!asset.storageKey) {
+      throw new ApiError(
+        410,
+        "DOWNLOAD_UNAVAILABLE",
+        "Asset bytes are not stored (download failed during extraction).",
+      );
+    }
+    return reply
+      .header("cache-control", "private, no-store")
+      .send(mintResponse(req, "asset", id));
   });
 
   /* --------------------- OAuth device grant (v1.0.0) --------------------- */
