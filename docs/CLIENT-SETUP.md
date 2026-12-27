@@ -189,7 +189,12 @@ Official docs: <https://opencode.ai/docs/mcp-servers> and
 <https://opencode.ai/docs/skills>. OpenCode supports remote
 (Streamable HTTP) and local (stdio) MCP servers. Remote is the
 simplest path here: the WDE stack runs once (Docker Compose) and
-OpenCode connects to it.
+OpenCode connects to it. Tested 2026-12-28 with OpenCode 1.19.6:
+a token from `wde login --client-id opencode` (device code)
+connects successfully (`opencode mcp list` → connected). Note
+OpenCode has no native device grant — `opencode mcp auth` expects
+browser authorization-code OAuth and fails against WDE's
+device-only metadata, which is exactly what `wde login` is for.
 
 One command (writes the project config; add `--global` for every
 project):
@@ -201,10 +206,12 @@ opencode mcp add web-design-extractor \
 opencode mcp list
 ```
 
-Or by hand in `opencode.jsonc`. Note the current (v2) shape:
-servers live under `mcp.servers`, not directly under `mcp`, and
-because WDE authenticates with an API key rather than OAuth, set
-`"oauth": false` and send the key as a header. `{env:NAME}` is
+Or by hand in `opencode.jsonc`. Servers live directly under
+`mcp.<name>` (verified against OpenCode 1.19.6, whose own
+`mcp add` generates exactly this shape). Because WDE
+authenticates with an API key or a device-flow token rather than
+browser OAuth, set `"oauth": false` and send the credential as a
+header. `{env:NAME}` is
 OpenCode's environment substitution; keep the key itself in the
 environment, never in the file:
 
@@ -212,13 +219,11 @@ environment, never in the file:
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "servers": {
-      "web-design-extractor": {
-        "type": "remote",
-        "url": "http://127.0.0.1:3000/mcp",
-        "oauth": false,
-        "headers": { "Authorization": "Bearer {env:WDE_API_KEY}" },
-      },
+    "web-design-extractor": {
+      "type": "remote",
+      "url": "http://127.0.0.1:3000/mcp",
+      "oauth": false,
+      "headers": { "Authorization": "Bearer {env:WDE_API_KEY}" },
     },
   },
 }
@@ -231,15 +236,13 @@ stdio alternative (`type: "local"`; still needs `DATABASE_URL`,
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "servers": {
-      "web-design-extractor": {
-        "type": "local",
-        "command": ["node", "/path/to/web-design-extractor/dist/mcp/stdio.js"],
-        "environment": {
-          "WDE_API_KEY": "{env:WDE_API_KEY}",
-          "DATABASE_URL": "postgres://wde:password@127.0.0.1:5432/wde",
-          "REDIS_URL": "redis://127.0.0.1:6379",
-        },
+    "web-design-extractor": {
+      "type": "local",
+      "command": ["node", "/path/to/web-design-extractor/dist/mcp/stdio.js"],
+      "environment": {
+        "WDE_API_KEY": "{env:WDE_API_KEY}",
+        "DATABASE_URL": "postgres://wde:password@127.0.0.1:5432/wde",
+        "REDIS_URL": "redis://127.0.0.1:6379",
       },
     },
   },
