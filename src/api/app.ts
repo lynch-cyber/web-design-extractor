@@ -19,17 +19,17 @@ import {
   type AuthenticatedPrincipal,
 } from "../auth/api-keys.js";
 import type { AppConfig } from "../config.js";
-import type {
-  AssetRecord,
-  ComponentRecord,
-  DesignTokenRecord,
-  LayoutRegionRecord,
-  ExportRecord,
-  JobRecord,
-  OwnerScope,
-  PageRecord,
-  Repository,
-} from "../db/types.js";
+import type { JobRecord, OwnerScope, Repository } from "../db/types.js";
+import {
+  pageEnvelope,
+  serializeAsset,
+  serializeComponent,
+  serializeDesignToken,
+  serializeExport,
+  serializeJob,
+  serializeLayoutRegion,
+  serializePage,
+} from "./serializers.js";
 import { createExtractionJob } from "../jobs/service.js";
 import type { ExtractionQueue } from "../jobs/queue.js";
 import { InMemoryExportQueue, type ExportQueue } from "../jobs/export-queue.js";
@@ -39,6 +39,12 @@ import {
   ExportNotReadyError,
   resolveStoragePath,
 } from "./exports.js";
+import {
+  createMcpHttpHandler,
+  MCP_ENDPOINT,
+  principalToAuthInfo,
+} from "../mcp/server.js";
+import { VERSION } from "../version.js";
 
 /**
  * REST API (Tahap B): async extraction jobs + API-key auth.
@@ -54,7 +60,7 @@ import {
  * generates, GET status/download shapes unchanged).
  */
 
-export const API_VERSION = "0.7.0";
+export const API_VERSION = VERSION;
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -122,176 +128,6 @@ function parseOr400<T>(schema: z.ZodType<T>, value: unknown): T {
     throw new ApiError(400, "INVALID_REQUEST", `Invalid request — ${detail}`);
   }
   return parsed.data;
-}
-
-/* ---------------------------- serializers ---------------------------- */
-
-const iso = (d: Date | null) => (d ? d.toISOString() : null);
-
-function serializeJob(job: JobRecord) {
-  const result = job.result
-    ? {
-        finalUrl: job.result.finalUrl ?? null,
-        title: job.result.title ?? null,
-        summary: job.result.summary ?? null,
-        design: job.result.design ?? null,
-      }
-    : null;
-  return {
-    id: job.id,
-    status: job.status,
-    targetUrl: job.targetUrl,
-    normalizedOrigin: job.normalizedOrigin,
-    projectId: job.projectId,
-    options: job.options,
-    progress: job.progress,
-    warnings: job.warnings,
-    result,
-    error: job.errorCode
-      ? { code: job.errorCode, message: job.errorMessage }
-      : null,
-    attemptCount: job.attemptCount,
-    cancelRequestedAt: iso(job.cancelRequestedAt),
-    startedAt: iso(job.startedAt),
-    completedAt: iso(job.completedAt),
-    createdAt: iso(job.createdAt),
-    updatedAt: iso(job.updatedAt),
-    links: {
-      self: `/v1/extractions/${job.id}`,
-      pages: `/v1/extractions/${job.id}/pages`,
-      assets: `/v1/extractions/${job.id}/assets`,
-      screenshots: `/v1/extractions/${job.id}/screenshots`,
-      design: `/v1/extractions/${job.id}/design`,
-      components: `/v1/extractions/${job.id}/components`,
-    },
-  };
-}
-
-function serializePage(page: PageRecord) {
-  return {
-    id: page.id,
-    jobId: page.jobId,
-    url: page.url,
-    title: page.title,
-    status: page.status,
-    depth: page.depth,
-    skipReason: page.skipReason,
-    statusCode: page.statusCode,
-    viewport: page.viewport,
-    screenshotAssetId: page.screenshotAssetId,
-    metadata: page.metadata,
-    createdAt: iso(page.createdAt),
-  };
-}
-
-function serializeAsset(asset: AssetRecord) {
-  // storageKey is an internal filesystem key: never exposed.
-  return {
-    id: asset.id,
-    jobId: asset.jobId,
-    pageId: asset.pageId,
-    type: asset.assetType,
-    sourceUrl: asset.sourceUrl,
-    finalUrl: asset.finalUrl,
-    mimeType: asset.mimeType,
-    extension: asset.extension,
-    byteSize: asset.byteSize,
-    sha256: asset.sha256,
-    width: asset.width,
-    height: asset.height,
-    altText: asset.altText,
-    sourceContext: asset.sourceContext,
-    createdAt: iso(asset.createdAt),
-  };
-}
-
-function serializeExport(exp: ExportRecord) {
-  return {
-    id: exp.id,
-    jobId: exp.jobId,
-    format: exp.format,
-    status: exp.status,
-    byteSize: exp.byteSize,
-    sha256: exp.sha256,
-    error: exp.errorCode
-      ? { code: exp.errorCode, message: exp.errorMessage }
-      : null,
-    expiresAt: iso(exp.expiresAt),
-    completedAt: iso(exp.completedAt),
-    createdAt: iso(exp.createdAt),
-    updatedAt: iso(exp.updatedAt),
-    links: {
-      self: `/v1/exports/${exp.id}`,
-      ...(exp.status === "completed"
-        ? { download: `/v1/exports/${exp.id}/download` }
-        : {}),
-    },
-  };
-}
-
-function serializeDesignToken(token: DesignTokenRecord) {
-  return {
-    id: token.id,
-    jobId: token.jobId,
-    category: token.category,
-    name: token.name,
-    value: token.value,
-    count: token.count,
-    confidence: token.confidence,
-    evidence: token.evidence,
-    variants: token.variants,
-    metadata: token.metadata,
-    createdAt: iso(token.createdAt),
-  };
-}
-
-function serializeComponent(component: ComponentRecord) {
-  return {
-    id: component.id,
-    jobId: component.jobId,
-    pageId: component.pageId,
-    type: component.type,
-    name: component.name,
-    // Explicitly heuristic: never the site's source component.
-    inferred: true,
-    label: "inferred visual pattern",
-    count: component.count,
-    selector: component.selector,
-    viewport: component.viewport,
-    boundingBox: component.boundingBox,
-    computedStyles: component.computedStyles,
-    examples: component.examples,
-    confidence: component.confidence,
-    evidence: component.evidence,
-    createdAt: iso(component.createdAt),
-  };
-}
-
-function serializeLayoutRegion(region: LayoutRegionRecord) {
-  return {
-    id: region.id,
-    jobId: region.jobId,
-    pageId: region.pageId,
-    pageUrl: region.pageUrl,
-    type: region.type,
-    viewport: region.viewport,
-    selector: region.selector,
-    boundingBox: region.boundingBox,
-    layout: region.layout,
-    confidence: region.confidence,
-    evidence: region.evidence,
-    createdAt: iso(region.createdAt),
-  };
-}
-
-function pageEnvelope<T>(
-  items: T[],
-  page: { total: number; limit: number; offset: number },
-) {
-  return {
-    data: items,
-    pagination: { limit: page.limit, offset: page.offset, total: page.total },
-  };
 }
 
 /* -------------------------------- app -------------------------------- */
@@ -406,7 +242,12 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
   const lastTouch = new Map<string, number>();
   app.addHook("onRequest", async (req) => {
     const pathname = req.url.split("?")[0] ?? "";
-    if (!pathname.startsWith("/v1/") && pathname !== "/v1") return;
+    if (
+      !pathname.startsWith("/v1/") &&
+      pathname !== "/v1" &&
+      pathname !== MCP_ENDPOINT
+    )
+      return;
     const header = req.headers.authorization;
     const match = header ? /^Bearer\s+(.+)$/i.exec(header.trim()) : null;
     const principal = match
@@ -832,6 +673,42 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
       .header("x-content-type-options", "nosniff")
       .header("cache-control", "private, no-store")
       .send(createReadStream(absolute));
+  });
+
+  /* --------------------------- MCP (Milestone 4) --------------------------- */
+
+  // Streamable HTTP MCP at /mcp. The onRequest auth hook above has
+  // already authenticated the Bearer API key (same as REST) and the
+  // rate limiter applies per owner+IP; unauthenticated requests
+  // never reach the SDK handler. Scope checks happen per tool.
+  const mcpHandler = createMcpHttpHandler(
+    { config, repo, queue, exportQueue },
+    API_VERSION,
+  );
+  app.all(MCP_ENDPOINT, async (req, reply) => {
+    const principal = req.principal as AuthenticatedPrincipal;
+    const url = new URL(req.url, "http://localhost");
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(req.headers)) {
+      if (typeof value === "string") headers.set(name, value);
+      else if (Array.isArray(value)) headers.set(name, value.join(", "));
+    }
+    const hasBody = req.method !== "GET" && req.method !== "HEAD";
+    const request = new Request(url, {
+      method: req.method,
+      headers,
+      body: hasBody && req.body != null ? JSON.stringify(req.body) : undefined,
+    });
+    const response = await mcpHandler.fetch(request, {
+      authInfo: principalToAuthInfo(principal),
+      parsedBody: hasBody ? req.body : undefined,
+    });
+    reply.code(response.status);
+    response.headers.forEach((value, name) => reply.header(name, value));
+    return reply.send(await response.text());
+  });
+  app.addHook("onClose", async () => {
+    await mcpHandler.close().catch(() => undefined);
   });
 
   if (ownsExportQueue) {
